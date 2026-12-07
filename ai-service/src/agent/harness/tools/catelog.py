@@ -1,8 +1,10 @@
 from enum import StrEnum
 from langchain.tools import BaseTool
 
-from src.agent.harness.tools.definitions import search_products, get_product, list_orders, get_order, get_logistics, \
-    list_after_sales, load_skill, search_knowledge
+from src.agent.harness.tools.definitions import (
+    get_cohort, get_course, get_order, get_progress, list_my_cohorts, list_orders,
+    load_skill, search_courses, search_knowledge,
+)
 
 
 class ToolCategory(StrEnum):
@@ -41,12 +43,13 @@ class ToolCatalog:
 # 实例化工具目录对象(PEP8)
 TOOL_CATALOG = ToolCatalog(
     tools=[
-        (search_products, ToolCategory.BUSINESS),
-        (get_product, ToolCategory.BUSINESS),
+        (search_courses, ToolCategory.BUSINESS),
+        (get_course, ToolCategory.BUSINESS),
+        (get_cohort, ToolCategory.BUSINESS),
+        (list_my_cohorts, ToolCategory.BUSINESS),
+        (get_progress, ToolCategory.BUSINESS),
         (list_orders, ToolCategory.BUSINESS),
         (get_order, ToolCategory.BUSINESS),
-        (get_logistics, ToolCategory.BUSINESS),
-        (list_after_sales, ToolCategory.BUSINESS),
         (load_skill, ToolCategory.GUIDANCE),
         (search_knowledge, ToolCategory.KNOWLEDGE)
     ]

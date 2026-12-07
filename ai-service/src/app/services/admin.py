@@ -127,16 +127,48 @@ class AdminService:
         }
 
 
-async def search_kb() -> dict[str, Any]:
-    async with  async_session_factory() as session:
-        chunk = await session.scalar(select(KnowledgeChunk).order_by(KnowledgeChunk.created_at))
+async def search_kb(query: str) -> dict[str, Any]:
+    import re
 
-        return {
-            "success": True,
-            "code": "OK",
-            "message": "查询知识内容成功",
-            "data": {
-                "file_name": chunk.file_name,
-                "content": chunk.content
-            }
-        }
+    # Remove common question framing before comparing Chinese character bigrams.
+    query = re.sub(
+        r"请问|您好|你好|我想知道|我想了解|我想问|能不能|是不是|有没有|"
+        r"是否|可以|如何|怎么|怎样|什么时候|什么|多少|哪些|哪里|需要|吗|呢",
+        " ", query.casefold(),
+    )
+    chinese_terms = set(re.findall(r"[\u3400-\u9fff]{2,}", query))
+    latin_terms = set(re.findall(r"[a-z0-9]+", query))
+    terms = chinese_terms | latin_terms
+    keywords = latin_terms | {
+        term[i:i + 2] for term in chinese_terms for i in range(len(term) - 1)
+    }
+    matches: dict[str, tuple[tuple[int, int], str]] = {}
+    if keywords:
+        async with async_session_factory() as session:
+            chunks = (await session.scalars(
+                select(KnowledgeChunk).order_by(KnowledgeChunk.created_at, KnowledgeChunk.id)
+            )).all()
+
+        for chunk in chunks:
+            for paragraph in re.findall(r"[^\n。！？；]+[。！？；]?", chunk.content):
+                paragraph = paragraph.strip()
+                for start in range(0, len(paragraph), 120):
+                    excerpt = paragraph[start:start + 240]
+                    normalized = excerpt.casefold()
+                    hits = sum(keyword in normalized for keyword in keywords)
+                    exact = sum(term in normalized for term in terms)
+                    # A lone shared bigram in a longer question is weak evidence.
+                    if hits >= 2 or (hits == 1 and exact):
+                        score = (hits, exact)
+                        if chunk.file_name not in matches or score > matches[chunk.file_name][0]:
+                            matches[chunk.file_name] = (score, excerpt)
+                    if start + 240 >= len(paragraph):
+                        break
+
+    ranked = sorted(matches.items(), key=lambda item: item[1][0], reverse=True)[:3]
+    return {
+        "success": True,
+        "code": "OK",
+        "message": "查询知识内容成功" if ranked else "未找到匹配的已上传资料",
+        "data": [{"source": source, "content": excerpt} for source, (_, excerpt) in ranked],
+    }

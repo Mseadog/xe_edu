@@ -14,7 +14,7 @@ async def lifespan(app: FastAPI):
     app.state.agent = create_ai_agent()
     yield
 
-app = FastAPI(title="Ecommerce AI Service", lifespan=lifespan) # type: ignore
+app = FastAPI(title="教育客服 AI Service", lifespan=lifespan) # type: ignore
 app.include_router(run.router)
 app.include_router(admin.router)
 

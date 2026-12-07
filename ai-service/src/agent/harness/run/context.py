@@ -21,7 +21,7 @@ class AgentRunContext:
 
 
 class AgentRunState(AgentState):
-    skill_code: str
+    skill_code: str | None
 
 
 def build_message_context(
@@ -108,7 +108,12 @@ def _format_message(message: dict[str, Any]) -> str:
 
     # 1. 消息类型是文本
     if message['type'] == "text":
-        return message['content'].get('text')
+        content = message['content']
+        text = content['text']
+        if message.get('role') == 'AI' and content.get('choices'):
+            options = json.dumps(content['choices'], ensure_ascii=False)
+            return f"{text}\n当时展示的候选（按顺序）：{options}"
+        return text
 
     # 2. 消息类型是对象(卡片：订单类型 or  商品类型)
     object_message_content = message['content']

@@ -56,7 +56,7 @@ class AgentExecute:
         except Exception as exc:
             logger.exception(f"AI 智能体执行出错，异常原因：%s", str(exc))
             agent_traces.status = AgentTraceStatus.FAILED
-            agent_traces.result = {"text": f"AI 智能体出错，异常原因:{str(exc)}"}
+            agent_traces.result = {"error_type": type(exc).__name__, "text": str(exc) if isinstance(exc, ValidatedAgentOutputError) else "Agent依赖调用失败，请查看本地服务日志"}
             agent_traces.latency_ms = int((time.perf_counter() - start_time) * 1000)
             await self._session.commit()  # 刷盘
             raise HTTPException(
@@ -83,7 +83,10 @@ class AgentExecute:
         callback_handler = UsageMetadataCallbackHandler()
         try:
             # Jev 前置检查：识别转人工或愤怒情绪，并预选技能
-            need_handoff, skill_code, _, _ = await check_input(payload.message)
+            # 默认由原Agent结合完整历史选择技能；显式启用Jev时才做前置分流。
+            need_handoff, skill_code = False, None
+            if self.settings.edu_verifier == 'jev':
+                need_handoff, skill_code, _, _ = await check_input(payload.message)
             if need_handoff:
                 return build_result(
                     ReplyType.REQUEST_HANDOFF,
@@ -98,6 +101,7 @@ class AgentExecute:
             # 2. 构建消息上下文
             message_context: list[BaseMessage] = build_message_context(payload, skill_code)
 
+            student_context = message_context
             for attempt in range(self.settings.agent_max_attempts):
                 state_result: dict[str, Any] = await self._agent.ainvoke(
                     {"messages": message_context, "skill_code": skill_code},
@@ -108,6 +112,7 @@ class AgentExecute:
                     return await self._validator.validate_agent_output(
                         agent_output=state_result["structured_response"],
                         trace_id=agent_traces.id,
+                        messages=student_context,
                         skill_code=state_result.get("skill_code"),
                     )
                 except ValidatedAgentOutputError as exc:

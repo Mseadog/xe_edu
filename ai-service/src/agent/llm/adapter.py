@@ -9,26 +9,15 @@ from typesafe_sdk import AsyncTypeSafeClient
 from src.common.settings import get_settings
 
 
-def get_deepseek_model_client():
-    """
-    职责：返回DeepSeek模型客户端(主模型)
-    如果想让模型返回结构化数据，一定要关闭掉思考模式。
-    下游直接处理结构化数据最方便。
-
-    """
-    return ChatDeepSeek(
-        model=get_settings().llm_model,
-        api_key=get_settings().llm_api_key,  # type:ignore
-        base_url=get_settings().llm_base_url,
-        timeout=get_settings().llm_timeout_seconds,
-        max_retries=get_settings().llm_max_retries,
-        extra_body={  # deepseek关闭思考模式的写法
-            "thinking": {
-                "type": "disabled"
-            }
-        }
-    )
-
+def get_primary_model_client():
+    """由本机配置选择主模型，Agent与回复校验使用同一提供商配置。"""
+    settings = get_settings()
+    options = dict(model=settings.llm_model, api_key=settings.llm_api_key,
+                   base_url=settings.llm_base_url, timeout=settings.llm_timeout_seconds,
+                   max_retries=settings.llm_max_retries)
+    if settings.llm_provider == 'qwen':
+        return ChatOpenAI(**options)
+    return ChatDeepSeek(**options, extra_body={'thinking': {'type': 'disabled'}})
 
 def get_qwen_model_client():
     """

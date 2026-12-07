@@ -3,16 +3,10 @@ from dataclasses import dataclass
 
 
 class SkillCode(StrEnum):
-    """
-    领域分组(五个领域，五个组)
-    """
-
-    PRODUCT_SERVICE = "product_service"
+    COURSE_SERVICE = "course_service"
     ORDER_SERVICE = "order_service"
-    AFTER_SALES_SERVICE = "after_sales_service"
-    LOGISTICS_SERVICE = "logistics_service"
+    LEARNING_SERVICE = "learning_service"
     POLICY_SERVICE = "policy_service"
-
 
 @dataclass(slots=True, frozen=True)
 class SkillDefinition:
@@ -50,53 +44,25 @@ class SkillCatalog:
         )
 
 
-SKILL_CATALOG = SkillCatalog(
-    skill_definitions=[
-        SkillDefinition(
-            skill_code=SkillCode.PRODUCT_SERVICE,
-            description="商品搜索、商品详情、规格、价格和实时库存",
-            tools=["search_products", "get_product"],
-            guidance=[
-                "用户未提供商品编号时，先使用 search_products 按关键词搜索商品。",
-                "已知商品编号并查询商品详情、价格、规格或实时库存时，使用 get_product。",
-            ],
-        ),
-        SkillDefinition(
-            skill_code=SkillCode.ORDER_SERVICE,
-            description="订单列表、订单详情、订单状态、金额及取消订单/修改地址页面跳转",
-            guidance=[
-                "用户未提供订单编号时，先使用 list_orders 查询订单列表。",
-                "已知订单编号并查询状态、金额或商品明细时，使用 get_order。",
-                "当用户要求取消订单或修改地址时，必须先调用 get_order 确认订单，再生成对应的 page_action；仅查询订单信息时不生成 page_action。",
-            ],
-            tools=["list_orders", "get_order"],
-        ),
-        SkillDefinition(
-            skill_code=SkillCode.LOGISTICS_SERVICE,
-            description="具体订单的发货状态、承运公司、运单号和物流轨迹",
-            guidance=[
-                "用户未提供订单编号时，先使用 list_orders 查询订单列表。",
-                "查询具体订单的配送进度、快递公司、运单号和物流轨迹时，使用 get_logistics。",
-            ],
-            tools=["list_orders", "get_logistics"],
-        ),
-        SkillDefinition(
-            skill_code=SkillCode.POLICY_SERVICE,
-            description="七天无理由退货及平台通用售后规则说明",
-            guidance=[
-                "用户询问平台退换货政策、退款规则或帮助说明时，使用 search_knowledge 查询知识库。",
-                "知识库内容仅用于解释平台通用规则，不用于判断用户实际的售后申请进度。",
-            ],
-            tools=["search_knowledge"],
-        ),
-        SkillDefinition(
-            skill_code=SkillCode.AFTER_SALES_SERVICE,
-            description="用户实际售后申请记录、处理进度及申请售后页面跳转",
-            guidance=[
-                "用户询问自己实际的退款、退货或换货进度时，使用 list_after_sales 查询售后记录。",
-                "当用户要求申请售后时，必须先调用 get_order 确认订单，再生成对应的 page_action；仅查询售后进度时不生成 page_action。",
-            ],
-            tools=["get_order", "list_after_sales"],
-        ),
-    ]
-)
+SKILL_CATALOG = SkillCatalog([
+    SkillDefinition(SkillCode.COURSE_SERVICE, "课程内容、适合人群、班次价格和安排",
+                    ["search_courses", "get_course", "get_cohort"], [
+        "按课程关键词搜索，再用返回的编号查看课程和班次。只在原文给出时说明适用人群。",
+        "用户未指明哪一期且有多个匹配时列出候选并澄清。",
+    ]),
+    SkillDefinition(SkillCode.ORDER_SERVICE, "本人订单、支付状态、实付金额与报名明细",
+                    ["list_orders", "get_order"], [
+        "学员给出 ORD 订单号时按完整单号查询详情。未给单号时可列出本人订单。",
+        "用 paidAmount 回答实付，不用应付金额代替。只描述本人可见的记录。",
+    ]),
+    SkillDefinition(SkillCode.LEARNING_SERVICE, "本人班次及考勤、视频、作业、考试进度",
+                    ["list_my_cohorts", "get_progress"], [
+        "先查本人班次。多个可能的班次请学员选择，收到序号后按历史候选顺序查所选班次的进度。",
+        "区分可学总数、已播放数和已完成数；分别说明考勤、视频、作业、考试。",
+    ]),
+    SkillDefinition(SkillCode.POLICY_SERVICE, "教育FAQ、选课和售后规则",
+                    ["search_knowledge"], [
+        "用主题关键词检索已上传资料。回答须引用命中片段的文件名。",
+        "无相关依据或资料未回答该问题时，说明无法核实并给出咨询人工的途径。",
+    ]),
+])

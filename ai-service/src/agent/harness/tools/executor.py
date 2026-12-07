@@ -1,4 +1,5 @@
 import json
+import logging
 
 import time
 from typing import Callable, Any, Awaitable
@@ -9,6 +10,9 @@ from pydantic import BaseModel
 from src.agent.harness.run.context import AgentRunContext
 from src.app.models.models import AgentToolCall
 from src.infrastructure.db import async_session_factory
+
+
+logger = logging.getLogger(__name__)
 
 
 class ToolResult(BaseModel):
@@ -32,8 +36,8 @@ class ToolExecutor:
         operate: Callable[[], Awaitable[dict[str, Any]]],
     ):
         """
-        职责：真正调用电商服务各个接口，发起请求，获取数据
-        1. 调用电商服务接口
+        职责：真正调用业务服务各个接口，发起请求，获取数据
+        1. 调用业务服务接口
         2. 统一数据格式ToolResult
         3. 保存工具调用结果到agent_tool_calls表中
         4. 返回数据
@@ -41,15 +45,16 @@ class ToolExecutor:
 
         start_time = time.perf_counter()
         try:
-            # 1. 调用电商服务接口
+            # 1. 调用业务服务接口
             result: dict[str, Any] = await operate()
             # 2. 转换数据模型
             tool_result = ToolResult.model_validate(result)
         except Exception as exc:
+            logger.warning("工具 %s 调用失败 (%s)", tool_name, type(exc).__name__)
             tool_result = ToolResult(
                 success=False,
                 code="TOOL_CALL_FAILED",
-                message=f"工具调用失败，暂时无法获取到可信的业务事实数据，异常原因{str(exc)}",
+                message="工具调用失败，暂时无法获取可信数据",
             )
 
         # 3. 存储agent_tool_calls表
