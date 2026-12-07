@@ -363,8 +363,11 @@ class ChatService:
                 # a.1) 修改轮次状态
                 claimed_turn.status = TurnStatus.FAILED
                 # a.2) 转人工
-                self._admin_service.create_handoffs(conversation,
-                                                    summary="AI 服务多次调用异常，系统自动降级转接人工客服")
+                summary = "AI 服务多次调用异常，系统自动降级转接人工客服"
+                status = await self.tasks.handoff_task_status(conversation.id)
+                if status is not None:
+                    summary = f"{summary}\n服务端最近办理状态：{status}"
+                self._admin_service.create_handoffs(conversation, summary=summary)
                 # a.3) 修改当前会话模式(会话没有变)
                 conversation.mode = ConversationMode.QUEUED
                 self.save_ai_reply(conversation, {"text": "当前智能助手正忙，已自动为您转接人工客服处理，请稍候。"}, claimed_turn.id)
@@ -387,7 +390,11 @@ class ChatService:
         if ai_result['reply_type'] == "REQUEST_HANDOFF":
             # 打通转人工，初始化工单表即可
             # a) 初始化工单表
-            self._admin_service.create_handoffs(conversation, summary=ai_result['summary'])
+            summary = ai_result['summary']
+            status = await self.tasks.handoff_task_status(conversation.id)
+            if status is not None:
+                summary = f"学员诉求（模型摘要）：{summary}\n服务端最近办理状态：{status}"
+            self._admin_service.create_handoffs(conversation, summary=summary)
             # b) 修改当前会话模式(会话没有变)
             conversation.mode = ConversationMode.QUEUED
 

@@ -40,6 +40,28 @@ class TaskService:
         return {'active': next((public_task(t, for_agent) for t in tasks if not t.suspended), None),
                 'suspended': [public_task(t, for_agent) for t in tasks if t.suspended]}
 
+    async def handoff_task_status(self, conversation_id: str) -> str | None:
+        task = await self.session.scalar(select(EducationTask).where(
+            EducationTask.conversation_id == conversation_id
+        ).order_by(EducationTask.updated_at.desc(), EducationTask.id.desc()).limit(1))
+        if task is None:
+            return None
+
+        status = {
+            'cancelled': '已取消，未提交',
+            'collecting': '收集中，未提交',
+            'ready': '待学员确认，未提交',
+            'submitting': '提交中，待核对业务回执',
+            'completed': '缺少有效业务回执，需核对受理结果',
+        }[task.status]
+        if task.status == 'completed' and task.receipt:
+            number = task.receipt.get('number')
+            id_field = 'refundRequestId' if task.kind == 'refund' else 'ticketId'
+            record_id = task.receipt.get(id_field)
+            if isinstance(number, str) and number.strip() and type(record_id) is int and record_id > 0:
+                status = f'已受理，业务编号 {number}'
+        return f'{KINDS[task.kind]}：{status}'
+
     async def has_unfinished_work(self, conversation_id: str) -> bool:
         if await self._open(conversation_id):
             return True
