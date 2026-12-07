@@ -339,7 +339,26 @@ onBeforeUnmount(() => {
         <div v-if="isAdmin" class="metrics"><article><span>AI Runs</span><strong>{{ metrics.ai.agent_runs || 0 }}</strong><small>平均 {{ metrics.ai.average_latency_ms || 0 }} ms</small></article><article><span>Token 用量</span><strong>{{ (metrics.ai.input_tokens || 0) + (metrics.ai.output_tokens || 0) }}</strong><small>输入 {{ metrics.ai.input_tokens || 0 }} · 输出 {{ metrics.ai.output_tokens || 0 }}</small></article><article><span>会话</span><strong>{{ metrics.service.conversations || 0 }}</strong><small>{{ metrics.service.queued || 0 }} 个排队</small></article><article><span>人工介入</span><strong>{{ metrics.service.handoffs || 0 }}</strong><small>{{ metrics.service.human || 0 }} 个进行中</small></article></div>
         <div class="audit-grid">
           <div class="panel runs"><div class="panel-title"><h2>最近运行</h2><span>{{ runs.length }}</span></div><button v-for="run in runs" :key="run.id" class="run-row" @click="inspectRun(run)"><span><strong>{{ run.id }}</strong><small>{{ run.conversation_id }} · {{ run.model_name }}</small></span><span :class="['state', run.state.toLowerCase()]">{{ run.state }}</span><b>{{ run.latency_ms || 0 }} ms</b></button></div>
-          <div class="panel inspection"><template v-if="selectedRun"><div class="panel-title"><h2>Run 详情</h2><span>{{ selectedRun.run.state }}</span></div><dl><dt>Prompt</dt><dd>{{ selectedRun.run.prompt_version }}</dd><dt>Tokens</dt><dd>输入 {{ selectedRun.run.input_tokens || 0 }} · 输出 {{ selectedRun.run.output_tokens || 0 }}</dd><dt>Outcome</dt><dd><pre>{{ JSON.stringify(selectedRun.run.outcome, null, 2) }}</pre></dd></dl><h3>工具调用</h3><article v-for="call in selectedRun.tool_calls" :key="call.tool_call_id" class="tool-call"><strong>{{ call.tool_name }}</strong><small>{{ call.latency_ms }} ms</small><pre>{{ JSON.stringify(call.arguments, null, 2) }}</pre></article></template><div v-else class="empty large"><strong>选择一次 Run</strong><span>查看最终结果与只读工具调用审计</span></div></div>
+          <div class="panel inspection">
+            <template v-if="selectedRun">
+              <div class="panel-title"><h2>Run 详情</h2><span>{{ selectedRun.run.state }}</span></div>
+              <dl>
+                <dt>轮次 ID</dt><dd>{{ selectedRun.run.turn_id ?? '未记录' }}</dd>
+                <dt>尝试</dt><dd>{{ selectedRun.run.turn_attempt ?? '未记录' }}</dd>
+                <dt>Prompt</dt><dd>{{ selectedRun.run.prompt_version }}</dd>
+                <dt>Tokens</dt><dd>输入 {{ selectedRun.run.input_tokens || 0 }} · 输出 {{ selectedRun.run.output_tokens || 0 }}</dd>
+                <dt>Outcome</dt><dd><pre>{{ JSON.stringify(selectedRun.run.outcome, null, 2) }}</pre></dd>
+              </dl>
+              <h3>工具调用</h3>
+              <article v-for="call in selectedRun.tool_calls" :key="call.tool_call_id" class="tool-call">
+                <strong>{{ call.tool_name }}</strong><small>{{ call.latency_ms }} ms</small>
+                <div>结果：{{ call.success === true ? '成功' : call.success === false ? '失败' : '未记录' }}<span v-if="call.code != null"> · 代码：{{ call.code }}</span></div>
+                <pre>{{ JSON.stringify(call.arguments, null, 2) }}</pre>
+                <div v-if="call.evidence != null">证据<pre>{{ JSON.stringify(call.evidence, null, 2) }}</pre></div>
+              </article>
+            </template>
+            <div v-else class="empty large"><strong>选择一次 Run</strong><span>查看最终结果与只读工具调用审计</span></div>
+          </div>
         </div>
       </section>
     </main>

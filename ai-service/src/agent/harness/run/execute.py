@@ -35,12 +35,15 @@ class AgentExecute:
     async def start_run(
         self, payload: AgentRunRequest, access_token: str
     ) -> dict[str, Any]:
+        audit = {"turn_id": payload.turn_id, "turn_attempt": payload.turn_attempt}
+        audit_result = {"audit": audit} if payload.turn_id is not None else {}
         # 1. 实例化AgentTraces对象
         agent_traces = AgentTrace(
             conversation_id=payload.conversation_id,
             status=AgentTraceStatus.RUNNING,  # 初始状态
             model_name=self.settings.llm_model,  # 初始主模型名字
             prompt_version=self.settings.prompt_version,
+            result=audit_result or None,
         )
 
         # 2. 添加到数据库
@@ -58,7 +61,11 @@ class AgentExecute:
         except Exception as exc:
             logger.exception(f"AI 智能体执行出错，异常原因：%s", str(exc))
             agent_traces.status = AgentTraceStatus.FAILED
-            agent_traces.result = {"error_type": type(exc).__name__, "text": str(exc) if isinstance(exc, ValidatedAgentOutputError) else "Agent依赖调用失败，请查看本地服务日志"}
+            agent_traces.result = {
+                "error_type": type(exc).__name__,
+                "text": str(exc) if isinstance(exc, ValidatedAgentOutputError) else "Agent依赖调用失败，请查看本地服务日志",
+                **audit_result,
+            }
             agent_traces.latency_ms = int((time.perf_counter() - start_time) * 1000)
             await self._session.commit()  # 刷盘
             raise HTTPException(
@@ -68,7 +75,7 @@ class AgentExecute:
 
         # 5. 修改Agent运行状态
         agent_traces.status = AgentTraceStatus.COMPLETED
-        agent_traces.result = ai_result
+        agent_traces.result = {**ai_result, **audit_result}
         agent_traces.latency_ms = int((time.perf_counter() - start_time) * 1000)
 
         await self._session.commit()

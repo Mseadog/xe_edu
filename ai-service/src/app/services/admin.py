@@ -1,3 +1,4 @@
+import re
 from io import BytesIO
 from typing import Any, TypeGuard
 
@@ -8,6 +9,47 @@ from watchfiles import awatch
 
 from src.app.models.models import KnowledgeChunk, AgentTrace, AgentToolCall
 from src.infrastructure.db import async_session_factory
+
+
+def _turn_audit(result: dict | None) -> dict:
+    audit = (result or {}).get("audit", {})
+    return {"turn_id": audit.get("turn_id"), "turn_attempt": audit.get("turn_attempt")}
+
+
+_PROGRESS_EVIDENCE = {
+    "attendance": ("totalSessions", "presentCount", "absentCount"),
+    "video": ("totalVideos", "playedVideos", "completedVideos", "watchedSeconds"),
+    "homework": ("totalHomeworks", "submittedCount", "correctedCount", "expiredUnsubmittedCount"),
+    "exam": ("totalExams", "submittedCount", "absentCount", "averageScore"),
+}
+
+
+def _numeric_facts(data: dict, fields: tuple[str, ...]) -> dict:
+    return {key: data[key] for key in fields if type(data.get(key)) in (int, float)}
+
+
+def _tool_evidence(call: AgentToolCall) -> dict:
+    data = (call.result or {}).get("data")
+    if call.success is not True or not isinstance(data, dict):
+        return {}
+    if call.tool_name == "get_order":
+        evidence = _numeric_facts(data, ("paidAmount",))
+        order_no = data.get("orderNo")
+        if isinstance(order_no, str) and re.fullmatch(r"ORD[A-Za-z0-9-]{1,77}", order_no):
+            evidence["orderNo"] = order_no
+        # Some business APIs serialize decimal amounts as strings.
+        paid = data.get("paidAmount")
+        if isinstance(paid, str) and re.fullmatch(r"[0-9]{1,16}(?:\.[0-9]{1,4})?", paid):
+            evidence["paidAmount"] = paid
+        return evidence
+    if call.tool_name == "get_progress":
+        evidence = _numeric_facts(data, ("cohortId",))
+        for group, fields in _PROGRESS_EVIDENCE.items():
+            stats = data.get(group)
+            if isinstance(stats, dict) and (facts := _numeric_facts(stats, fields)):
+                evidence[group] = facts
+        return evidence
+    return {}
 
 
 class AdminService:
@@ -81,6 +123,7 @@ class AdminService:
             {
                 "id": trace.id,
                 "conversation_id": trace.conversation_id,
+                **_turn_audit(trace.result),
                 "state": ((trace.result or {}).get("reply_type")) or trace.status,
                 "model_name": trace.model_name,
                 "latency_ms": trace.latency_ms,
@@ -106,12 +149,15 @@ class AdminService:
         tool_calls = list(
             (await self._session.scalars(select(AgentToolCall).where(AgentToolCall.trace_id == trace_id))).all())
 
+        result = trace.result or {}
         return {
             "run": {
                 "id": trace.id,
                 "state": ((trace.result or {}).get("reply_type")) or trace.status,
                 "prompt_version": trace.prompt_version,
-                "outcome": trace.result,
+                "conversation_id": trace.conversation_id,
+                **_turn_audit(trace.result),
+                "outcome": {key: result[key] for key in ("reply_type", "error_type") if key in result},
                 "input_tokens": trace.input_tokens,
                 "output_tokens": trace.output_tokens
             },
@@ -120,7 +166,10 @@ class AdminService:
                     "tool_call_id": tool_call.tool_call_id,
                     "tool_name": tool_call.tool_name,
                     "arguments": tool_call.arguments,
-                    "latency_ms": tool_call.latency_ms
+                    "latency_ms": tool_call.latency_ms,
+                    "success": tool_call.success,
+                    "code": (tool_call.result or {}).get("code"),
+                    "evidence": _tool_evidence(tool_call),
                 }
                 for tool_call in tool_calls
             ]
@@ -128,7 +177,6 @@ class AdminService:
 
 
 async def search_kb(query: str) -> dict[str, Any]:
-    import re
 
     # Remove common question framing before comparing Chinese character bigrams.
     query = re.sub(
