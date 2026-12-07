@@ -79,21 +79,12 @@ class AdminService:
         :param staff_id:    客服的ID
         :return:
         """
-        # 1.根据工单ID 查询工单信息以及会话信息
-        handoff, conversation = await self._get_handoff_conversation(handoff_id)  # 并发读(不会出现问题)
-
-        # 2. 判断工单是否已经被客服接入
-        if handoff.status == HandoffStatus.ACTIVE:
-            # 某一个客服已经结果该工单，另外一个客服无需修改  （必须满足 先接单客服做完，提交，另外一个客服在进来，能防住）
-            raise HTTPException(status_code=409, detail="该工单已经被接入，请勿重试抢单")
-
-        # 3. 修改工单状态以及会话模式
-        # 3.1 修改工单状态
-        handoff.status = HandoffStatus.ACTIVE  # 并发覆盖写(不会出现问题)
-        # 3.2 更新工单客服ID
-        handoff.staff_id = staff_id  # 并发修改(会出现问题)
-        # 3.3 修改会话模式
-        conversation.mode = ConversationMode.HUMAN  # 并发覆盖写(不会出现问题)
+        handoff, conversation = await self._get_handoff_conversation(
+            handoff_id, expected_status=HandoffStatus.WAITING,
+        )
+        handoff.status = HandoffStatus.ACTIVE
+        handoff.staff_id = staff_id
+        conversation.mode = ConversationMode.HUMAN
 
         # 4. 调用保存人工的回复方法
         self.save_human_reply(conversation, reply_text=f"客服 {staff_id} 已经接入工单，请问您有什么需要帮助的?")  # 开场白
@@ -101,26 +92,28 @@ class AdminService:
         # 5. 提交
         await self._session.commit()
 
-    async def _get_handoff_conversation(self, handoff_id: str) -> tuple[Handoff, Conversation]:
-        """
-        职责：返回工单对象以及会话对象
-        :param handoff_id:
-        :return:
-        """
-        # 1. 查询工单对象
+    async def _get_handoff_conversation(
+        self, handoff_id: str, *, expected_status: HandoffStatus, staff_id: str | None = None,
+    ) -> tuple[Handoff, Conversation]:
         handoff = await self._session.scalar(
-            select(Handoff).where(Handoff.id == handoff_id).with_for_update())  # 为满足条件的记录添加上一把写锁。写锁特点：写写互斥。
+            select(Handoff).where(Handoff.id == handoff_id).with_for_update()
+        )
+        if handoff is None:
+            raise HTTPException(status_code=404, detail="工单不存在")
+        if handoff.status != expected_status:
+            raise HTTPException(status_code=409, detail="当前工单状态不允许此操作")
+        if staff_id is not None and handoff.staff_id != staff_id:
+            raise HTTPException(status_code=403, detail="仅接单客服可操作此工单")
 
-        # 2. 查询会话对象
-        conversation = await  self._session.scalar(
-            select(Conversation).where(Conversation.id == handoff.conversation_id).with_for_update())
-
-        # 3. 返回
+        conversation = await self._session.scalar(
+            select(Conversation).where(Conversation.id == handoff.conversation_id).with_for_update()
+        )
         return handoff, conversation
 
     async def reply_message(self,
                             handoff_id: str,
-                            payload: ReplyRequest):
+                            payload: ReplyRequest,
+                            *, staff_id: str):
         """
         职责： 客服回复用户的工单信息（相互聊天）
         :param handoff_id:
@@ -129,7 +122,9 @@ class AdminService:
         """
 
         # 1. 查询工单对应的会话
-        _, conversation = await self._get_handoff_conversation(handoff_id)
+        _, conversation = await self._get_handoff_conversation(
+            handoff_id, expected_status=HandoffStatus.ACTIVE, staff_id=staff_id,
+        )
 
         # 2. 保存客服回复到消息表(对内)以及事实事件表(对外)
         self.save_human_reply(
@@ -161,7 +156,7 @@ class AdminService:
         # 2. 调用realtime_service的add_event方法(客服侧只需要通知用户端即可)
         self._realtime_service.add_events(message, conversation, notify_user=True)
 
-    async def resolve_handoff(self, handoff_id: str):
+    async def resolve_handoff(self, handoff_id: str, *, staff_id: str):
         """
         职责：客服关闭工单以及给用户端结束语
         :param handoff_id:
@@ -169,7 +164,9 @@ class AdminService:
         """
 
         # 1. 查询工单以及会话
-        handoff, conversation = await self._get_handoff_conversation(handoff_id)
+        handoff, conversation = await self._get_handoff_conversation(
+            handoff_id, expected_status=HandoffStatus.ACTIVE, staff_id=staff_id,
+        )
 
         # 2. 修改工单状态
         handoff.status = HandoffStatus.RESOLVE  # 关闭

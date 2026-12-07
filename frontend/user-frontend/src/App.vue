@@ -1,8 +1,9 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import ChatPanel from './ChatPanel.vue'
 import { eduGet, listDemoUsers, login } from './api'
 
-const tabs = { catalog: '课程目录', learning: '我的学习', orders: '我的订单' }
+const tabs = { catalog: '课程目录', learning: '我的学习', orders: '我的订单', chat: '客服对话' }
 const paths = { catalog: '/series', learning: '/me/cohorts', orders: '/orders' }
 const users = ref([])
 const account = ref('')
@@ -96,9 +97,13 @@ function loadPage(pageNo = 1) {
   return read(get => get(`${paths[tab.value]}?${query}`), data => { page.value = data })
 }
 function changeTab(next) {
+  if (next === 'chat') {
+    cancelRead()
+    detail.value = cohort.value = null
+  }
   tab.value = next
   page.value = null
-  loadPage()
+  if (next !== 'chat') loadPage()
 }
 function search() {
   keyword.value = draft.value.trim()
@@ -131,7 +136,7 @@ onBeforeUnmount(() => { ++authVersion; cancelRead() })
 </script>
 
 <template>
-  <header class="top"><div><strong>小满 · 学员门户</strong><small>教育服务 / 阶段一只读</small></div>
+  <header class="top"><div><strong>小满 · 学员门户</strong><small>教育服务</small></div>
     <label>演示学员 <select v-model="account" :disabled="!users.length" @change="authenticate">
       <option v-if="!users.length" value="">无可选账号</option>
       <option v-for="user in users" :key="user.id" :value="user.id">{{ user.name }}（{{ user.id }}）</option>
@@ -145,7 +150,8 @@ onBeforeUnmount(() => { ++authVersion; cancelRead() })
       <p v-if="loading" role="status">正在读取…</p>
       <p v-if="error" class="error" role="alert">{{ error }} <button v-if="!page" @click="loadPage()">重试</button></p>
       <button v-if="detail" @click="back">{{ cohort ? '返回课程详情' : '返回列表' }}</button>
-      <section v-if="cohort" class="panel">
+      <ChatPanel v-if="tab === 'chat'" :key="account" :token="token" />
+      <section v-else-if="cohort" class="panel">
         <h1>{{ cohort.cohortName }}</h1>
         <p>售价 {{ money(cohort.salePrice) }} · {{ cohort.startDate ?? '—' }} 至 {{ cohort.endDate ?? '—' }}</p>
         <p>班主任：{{ cohort.headTeacherName ?? '—' }} · 校区：{{ cohort.campusName ?? '—' }} · 班额：{{ cohort.currentStudentCount ?? '—' }}/{{ cohort.maxStudentCount ?? '—' }}</p>

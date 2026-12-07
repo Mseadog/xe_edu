@@ -45,17 +45,17 @@ async def accept_handoff_endpoint(handoff_id: str,
 async def reply_message_endpoint(handoff_id: str,
                                  payload: ReplyRequest,
                                  service: AdminServiceDep,
-                                 _: StaffRoleDep  # 只做校验
+                                 staff_role: StaffRoleDep
                                  ):
-    await service.reply_message(handoff_id, payload)
+    await service.reply_message(handoff_id, payload, staff_id=staff_role.user_id)
 
 
 @router.post("/handoffs/{handoff_id}/resolve", description="客服关闭工单，结束服务")
 async def resolve_handoff_endpoint(handoff_id: str,
                                    service: AdminServiceDep,
-                                   _: StaffRoleDep  # 只做校验
+                                   staff_role: StaffRoleDep
                                    ):
-    await service.resolve_handoff(handoff_id)
+    await service.resolve_handoff(handoff_id, staff_id=staff_role.user_id)
 
 
 @router.get("/admin/metrics")
