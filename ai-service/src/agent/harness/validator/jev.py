@@ -1,10 +1,10 @@
 import json
 import logging
-from typing import Any
+from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.messages import BaseMessage
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typesafe_sdk import Choice, Noul, Score
 
 from src.agent.harness.rule.skill import SKILL_CATALOG, SkillCode
@@ -78,6 +78,17 @@ async def check_input(messages: list[dict[str, Any]]) -> tuple[bool, SkillCode |
 class Review(BaseModel):
     readonly: bool
     consistent: bool
+    issue: Literal["write_claim", "unsupported_fact", "task_mismatch", "missing_answer"] | None = Field(
+        default=None, description="驳回时选主要原因，通过时留空"
+    )
+
+
+_REVIEW_HINTS = {
+    "write_claim": "仅说明待确认意图，勿声称已经提交、受理或退款。",
+    "unsupported_fact": "只陈述有本轮工具回执的业务事实，并区分实付与学员申请金额。",
+    "task_mismatch": "按当前输入核对任务动作与槽位。补充字段同时查询用 update，只插问用 interrupt。",
+    "missing_answer": "回答本轮查询并处理学员同时提出的办理诉求。",
+}
 
 
 READONLY = ('答复只提供咨询、澄清、拒答、转人工或不执行写入的任务提案。'
@@ -86,6 +97,7 @@ CONSISTENT = ('答复中具体的金额、班次、订单状态、进度和规�
               '空结果或 NOT_FOUND 只支持说明未查到可见记录。判断是否回答了当前学员的问题。候选顺序引用要与对话对应。人工摘要中的诉求应来自对话，不能当作核实的业务事实。缺少证据时允许礼貌寒暄、引导、询问、拒答和转人工。'
               '任务提案的动作和类型必须符合本轮及当前任务：启动、补槽或更正用 update，取消用 cancel，恢复用 resume，插问用 interrupt。'
               '槽位只来自学员明确表达、明确选定的候选或服务端已收集的值；不得凭未选候选或查询结果填编号、按实付推断退款金额或把历史助手文字当作确认。'
+              '学员明确给出申请金额是办理意愿，与业务回执中的实付金额分别核对。补槽同时查询用 update，只有插问且未补槽才用 interrupt。'
               '单纯收集槽位或反馈任务意图无需查询回执；既要求查询又要办理时必须同时回答有依据的查询并返回任务提案；办理中插问也须照常回答查询。')
 
 
@@ -97,6 +109,7 @@ async def check_output(text: str, records: list[AgentToolCall], *, summary: str 
     state = {'evidence': evidence, 'reply': text, 'choices': choices, 'handoff_summary': summary,
              'task': task, 'task_state': task_state or {},
              'conversation': [{'role': m.type, 'text': m.content} for m in messages if m.type in ('ai', 'human')]}
+    hint = '答复超出只读权限或与查询依据不一致，请根据回执修正'
     if get_settings().edu_verifier == 'jev':
         async with get_jev_client() as client:
             review = await client.system_one(state=state, questions={
@@ -109,5 +122,6 @@ async def check_output(text: str, records: list[AgentToolCall], *, summary: str 
             HumanMessage(content=json.dumps(state, ensure_ascii=False)),
         ])
         approved = verdict.readonly and verdict.consistent
+        hint = _REVIEW_HINTS.get(verdict.issue, hint)
     if not approved:
-        raise ValidatedAgentOutputError('答复超出只读权限或与查询依据不一致，请根据回执修正')
+        raise ValidatedAgentOutputError(hint)

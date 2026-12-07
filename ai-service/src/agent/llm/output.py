@@ -10,10 +10,14 @@ class TaskSlots(BaseModel):
 
     order_no: str | None = None
     order_item_id: str | int | None = None
-    refund_type: str | None = None
+    refund_type: Literal["personal_reason", "course_unsatisfied", "schedule_conflict", "duplicate_purchase"] | None = Field(
+        default=None, description="按学员明确选择填写，对应个人原因、课程不满意、时间冲突、重复购买"
+    )
     reason: str | None = None
     amount: str | int | float | None = None
-    ticket_type: str | None = None
+    ticket_type: Literal["after_sales", "complaint", "refund"] | None = Field(
+        default=None, description="按学员明确选择填写，对应售后、投诉、退款"
+    )
     description: str | None = None
     refund_request_id: str | int | None = None
 

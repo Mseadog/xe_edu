@@ -225,6 +225,21 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result['text'], '已完成3个，共8个视频。')
         self.assertEqual(progress.await_count, 2)
 
+    async def test_refund_slots_and_order_question_after_review(self):
+        lookup = self.enterContext(patch.object(EducationClient, 'get_order', AsyncMock(return_value={
+            'orderNo': 'ORD001', 'paidAmount': 3999})))
+        slots = {'refund_type': 'schedule_conflict', 'reason': '周末加班', 'amount': 1}
+        draft = {'reply_type': 'ANSWERER', 'text': '实付3999元。',
+                 'task': {'action': 'interrupt', 'kind': 'refund'}}
+        corrected = {**draft, 'task': {'action': 'update', 'kind': 'refund', 'slots': slots}}
+        reply = await self.turn('时间冲突，周末加班，先申请退1元，同时核对实付。', [
+            ('load_skill', {'skill_code': 'order_service'}), ('get_order', {'order_no': 'ORD001'}),
+            ('AgentOutput', draft), ('Review', {'readonly': True, 'consistent': False, 'issue': 'task_mismatch'}),
+            ('AgentOutput', corrected), approve()], task_state={'active': {'kind': 'refund', 'slots': {'order_no': 'ORD001'}}})
+        self.assertEqual(reply['task'], corrected['task'])
+        lookup.assert_awaited_once()
+        self.assertIn('补充字段同时查询用 update', self.requests[-2]['messages'][-1]['content'])
+
     async def test_jev_handoff_hint_does_not_bypass_task_or_review(self):
         self.enterContext(patch.object(get_settings(), 'edu_verifier', 'jev'))
         self.enterContext(patch('src.agent.harness.run.execute.check_input',
