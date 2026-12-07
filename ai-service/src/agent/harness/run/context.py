@@ -1,11 +1,12 @@
 import json
-from typing import Any, NotRequired
+from typing import Any, Awaitable, Callable
 from dataclasses import dataclass
 
 from langchain.agents import AgentState
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, SystemMessage
 
 from src.agent.harness.rule.skill import SKILL_CATALOG, SkillCode
+from src.agent.harness.run.progress import ProgressStep
 from src.app.schemas import AgentRunRequest
 from src.common.settings import get_settings
 
@@ -18,6 +19,7 @@ class AgentRunContext:
 
     access_token: str
     trace_id: str
+    progress: Callable[[ProgressStep, str | None], Awaitable[None]] | None = None
 
 
 class AgentRunState(AgentState):
@@ -123,6 +125,20 @@ def _format_message(message: dict[str, Any]) -> str:
 
     # 2. 消息类型是对象(卡片：订单类型 or  商品类型)
     object_message_content = message['content']
+    if (message.get('role') in (None, 'USER')
+            and isinstance(object_message_content, dict)
+            and object_message_content.get('object_type') in ('order', 'cohort')
+            and type(object_message_content.get('object_id')) is int
+            and isinstance(object_message_content.get('text'), str)):
+        locator = {key: object_message_content[key] for key in
+                   ('object_type', 'object_id', 'order_no', 'label') if key in object_message_content}
+        return (
+            "用户卡片仅供定位。回答业务事实前必须调用实际查询工具。"
+            "订单用 order_no 调用 get_order，缺少订单号时用 list_orders 定位或澄清。"
+            "班次用 object_id 查询，学习进度用 get_progress。\n"
+            f"{json.dumps(locator, ensure_ascii=False)}\n"
+            f"用户问题：{object_message_content['text']}"
+        )
 
     return "该消息类型是一个对象结构:\n" + json.dumps(object_message_content, indent=2, ensure_ascii=False)
 

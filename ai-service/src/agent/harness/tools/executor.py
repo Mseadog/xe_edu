@@ -43,6 +43,9 @@ class ToolExecutor:
         4. 返回数据
         """
 
+        progress = runtime.context.progress
+        if progress is not None:
+            await progress("tool_start", tool_name)
         start_time = time.perf_counter()
         try:
             # 1. 调用业务服务接口
@@ -56,6 +59,10 @@ class ToolExecutor:
                 code="TOOL_CALL_FAILED",
                 message="工具调用失败，暂时无法获取可信数据",
             )
+
+        finally:
+            if progress is not None:
+                await progress("tool_end", tool_name)
 
         # 3. 存储agent_tool_calls表
         await self._save_tool_result(

@@ -11,7 +11,9 @@ from langchain_deepseek import ChatDeepSeek
 
 from src.agent.agent import create_ai_agent
 from src.agent.harness.run.execute import AgentExecute
-from src.agent.harness.validator.errors import ValidatedAgentOutputError
+from pydantic import ValidationError
+
+from src.agent.harness.run.context import build_message_context
 from src.app.models.models import AgentToolCall
 from src.app.schemas import AgentRunRequest
 from src.common.settings import get_settings
@@ -55,11 +57,12 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.records.append(AgentToolCall(trace_id=trace_id, tool_name=name, arguments=args,
                                           result=result.model_dump(), success=result.success))
 
-    async def turn(self, question, script, history=None, task_state=None):
+    async def turn(self, question, script, history=None, task_state=None, **turn_fields):
         self.script = list(script)
         self.records.clear()
         payload = AgentRunRequest(conversation_id='demo', history=history or [], task_state=task_state or {},
-                                  message=[{'type': 'text', 'content': {'text': question}}])
+                                  message=[question if isinstance(question, dict) else {'type': 'text', 'content': {'text': question}}],
+                                  **turn_fields)
         result = await self.agent._invoke_agent(payload, SimpleNamespace(id='trace'), self.token)
         self.assertFalse(self.script)
         return result
@@ -107,12 +110,73 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply['text'], '实付100元')
         order.assert_awaited_once()
 
+    def mock_progress(self, events, fail_step=None):
+        def receive(request):
+            self.assertEqual(request.method, 'POST')
+            self.assertEqual(str(request.url), 'http://127.0.0.1:8100/internal/v1/chat/progress')
+            self.assertEqual(request.headers['Authorization'], f'Bearer {self.token}')
+            self.assertEqual(request.headers['X-Internal-Service-Token'], get_settings().internal_service_token)
+            data = json.loads(request.content)
+            step = data['step']
+            expected = {'conversation_id': 'demo', 'turn_id': 'turn-1', 'turn_attempt': 7, 'step': step}
+            if step in ('tool_start', 'tool_end'):
+                expected['tool'] = 'get_order'
+            self.assertEqual(data, expected)
+            events.append(step)
+            return httpx.Response(503 if step == fail_step else 204)
+
+        client_class = httpx.AsyncClient
+        factory = Mock(side_effect=lambda **kwargs: client_class(transport=httpx.MockTransport(receive), **kwargs))
+        return self.enterContext(patch('src.agent.harness.run.progress.AsyncClient', factory))
+
+    async def test_card_queries_order_and_rechecks_after_callback_failure(self):
+        events = []
+        self.mock_progress(events, fail_step='tool_end')
+
+        async def get_order(_, order_no):
+            self.assertEqual(order_no, 'ORD001')
+            events.append('query')
+            return {'orderNo': order_no, 'paidAmount': 100, 'payableAmount': 120}
+
+        self.enterContext(patch.object(EducationClient, 'get_order', get_order))
+        card = {'type': 'object', 'content': {'object_type': 'order', 'object_id': 23,
+                                            'order_no': 'ORD001', 'label': '报名订单', 'text': '这单实付多少？'}}
+        with self.assertLogs('src.agent.harness.run.progress', level='WARNING') as logs:
+            reply = await self.turn(card, [('load_skill', {'skill_code': 'order_service'}),
+                ('get_order', {'order_no': 'ORD001'}),
+                ('AgentOutput', {'reply_type': 'ANSWERER', 'text': '实付120元'}),
+                ('AgentOutput', {'reply_type': 'ANSWERER', 'text': '实付100元'}), approve()],
+                turn_id='turn-1', turn_attempt=7)
+        self.assertIn('HTTP 503', logs.output[0])
+        self.assertEqual(events, ['tool_start', 'query', 'tool_end', 'validating', 'rechecking', 'validating'])
+        self.assertEqual(reply['text'], '实付100元')
+        self.assertIn('用户问题：这单实付多少？', self.requests[0]['messages'][-1]['content'])
+
     async def test_failed_reviews_do_not_publish_a_draft(self):
+        events = []
+        self.mock_progress(events)
         output = ('AgentOutput', {'reply_type': 'DECLINE', 'text': '已为您退款'})
         reject = ('Review', {'readonly': False, 'consistent': False})
-        with self.assertRaises(ValidatedAgentOutputError):
-            await self.turn('能退款吗？', [output, reject, output, reject])
-        self.assertFalse(self.script)
+        reply = await self.turn('能退款吗？', [output, reject, output, reject],
+                                turn_id='turn-1', turn_attempt=7)
+        self.assertEqual(events, ['validating', 'rechecking', 'validating'])
+        self.assertEqual(reply, {'reply_type': 'DECLINE',
+            'text': '暂时无法核实并提供可靠答复，请稍后重试或联系人工客服。',
+            'summary': None, 'choices': None, 'page_action': None})
+
+    async def test_legacy_run_and_card_format(self):
+        callback = self.mock_progress([])
+        legacy = {'type': 'object', 'content': {'type': 'cohort', 'id': '52'}}
+        result = await self.turn(legacy, [('AgentOutput', {'reply_type': 'CLARIFY', 'text': '想查班次的哪项信息？'}), approve()])
+        self.assertEqual(result['reply_type'], 'CLARIFY')
+        self.assertIn('"id": "52"', self.requests[0]['messages'][-1]['content'])
+        callback.assert_not_called()
+        card = {'type': 'object', 'content': {'object_type': 'cohort', 'object_id': 52, 'text': '学了多少？'}}
+        payload = AgentRunRequest(conversation_id='demo', history=[], message=[card])
+        self.assertIn('get_progress', build_message_context(payload)[-1].content)
+        for turn_fields in ({'turn_id': 'turn-1'}, {'turn_attempt': 7}):
+            with self.assertRaises(ValidationError):
+                AgentRunRequest(conversation_id='demo', history=[], message=[card], **turn_fields)
 
     async def test_policy_answer_requires_a_matching_source(self):
         no_hits = {'success': True, 'code': 'OK', 'data': [], 'message': '无匹配'}

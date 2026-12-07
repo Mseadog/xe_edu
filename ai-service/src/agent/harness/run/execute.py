@@ -1,5 +1,6 @@
 import time
 import logging
+from functools import partial
 from typing import Any
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,13 +8,14 @@ from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.messages import BaseMessage, SystemMessage
 
 from src.agent.harness.run.context import AgentRunContext, build_message_context
+from src.agent.harness.run.progress import post_progress
 from src.agent.harness.validator.errors import ValidatedAgentOutputError
 from src.agent.harness.validator.jev import check_input
-from src.app.models.enums import AgentTraceStatus
+from src.app.models.enums import AgentTraceStatus, ReplyType
 from src.app.schemas import AgentRunRequest
 from src.app.models.models import AgentTrace
 from src.common.settings import get_settings
-from src.agent.harness.validator.validator import Validator
+from src.agent.harness.validator.validator import Validator, build_result
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -88,8 +90,10 @@ class AgentExecute:
             if self.settings.edu_verifier == 'jev':
                 need_handoff, skill_code, _, _ = await check_input(payload.message)
             # 1. 构建运行时上下文
+            progress = partial(post_progress, self.settings, payload, access_token)
             context = AgentRunContext(
-                access_token=access_token, trace_id=agent_traces.id
+                access_token=access_token, trace_id=agent_traces.id,
+                progress=progress if payload.turn_id is not None else None,
             )
             # 2. 构建消息上下文
             message_context: list[BaseMessage] = build_message_context(payload, skill_code)
@@ -104,6 +108,7 @@ class AgentExecute:
                     config={"callbacks": [callback_handler]},
                 )
                 try:
+                    await progress("validating")
                     return await self._validator.validate_agent_output(
                         agent_output=state_result["structured_response"],
                         trace_id=agent_traces.id,
@@ -113,12 +118,15 @@ class AgentExecute:
                     )
                 except ValidatedAgentOutputError as exc:
                     if attempt == self.settings.agent_max_attempts - 1:
-                        raise
+                        logger.warning("Agent reply failed validation after all attempts")
+                        break
+                    await progress("rechecking")
                     skill_code = state_result.get("skill_code")
                     message_context = [
                         *state_result["messages"],
                         SystemMessage(content=f"上一次回复未通过校验：{exc}，请修正后重新回复。"),
                     ]
+            return build_result(ReplyType.DECLINE, "暂时无法核实并提供可靠答复，请稍后重试或联系人工客服。")
             # 3. 收集token用量
         finally:
             input_tokens, output_tokens = self._summary_tokens(callback_handler)

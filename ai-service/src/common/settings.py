@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     internal_service_token: str = Field(description="微服务内部调用共享令牌")
     jwt_secret: str = Field(description="JWT 签名密钥")
     jwt_algorithm: str = Field("HS256", description="JWT 签名算法")
+    customer_service_url: str = "http://127.0.0.1:8100"
     edu_base_url: str = Field("", description="教育业务服务接口地址")
     edu_service_token: str = Field("", description="教育业务服务内部令牌")
     edu_timeout_seconds: float = Field(8.0, description="调用教育业务服务的 HTTP 超时秒数")
