@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+.venv/
+node_modules/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.runtime/
+.frontend-runtime/
+.npm-cache/
+logs/
+*.log
+dist/
+.vscode/
+.idea/
