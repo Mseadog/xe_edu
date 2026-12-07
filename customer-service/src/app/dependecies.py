@@ -2,8 +2,9 @@
 负责将业务组件统一实例化和管理
 """
 from typing import Annotated
+from secrets import compare_digest
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 import httpx
 from fastapi import Depends, Header, HTTPException, Request
 
@@ -11,7 +12,7 @@ from src.app.schemas import CurrentUser
 from src.app.services.admin import AdminService
 from src.app.services.auth import authorized_user
 from src.app.services.chat import ChatService
-from src.infrastructure.db import get_async_session
+from src.infrastructure.db import get_async_session, AsyncSessionFactory
 from src.infrastructure.education import EducationClient
 from src.app.services.education import EducationService
 from src.common.settings import get_settings
@@ -63,3 +64,15 @@ def require_local_demo(request: Request):
             or request.url.hostname not in loopback
             or (origin is not None and origin not in settings.cors_origins)):
         raise HTTPException(403, "演示登录仅供本机使用")
+
+
+def get_event_sessions():
+    return AsyncSessionFactory
+
+
+EventSessionsDep = Annotated[async_sessionmaker[AsyncSession], Depends(get_event_sessions)]
+
+
+def require_internal_service(x_internal_service_token: Annotated[str | None, Header()] = None):
+    if not x_internal_service_token or not compare_digest(x_internal_service_token.encode(), get_settings().internal_service_token.encode()):
+        raise HTTPException(403, 'Invalid internal credential')

@@ -36,6 +36,7 @@ app.add_middleware(
 app.include_router(chat.router)
 app.include_router(admin.router)
 app.include_router(realtime.router)
+app.include_router(realtime.internal)
 
 app.include_router(education.demo)
 app.include_router(education.portal)

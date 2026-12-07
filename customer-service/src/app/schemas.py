@@ -1,6 +1,6 @@
 from typing import Literal, Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ChatMessageRequest(BaseModel):
@@ -47,3 +47,35 @@ class TaskSelection(BaseModel):
 class TaskConfirmation(BaseModel):
     model_config = ConfigDict(extra='forbid')
     operation_id: str = Field(min_length=1, max_length=80)
+
+
+class EducationCard(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    object_type: Literal['order', 'cohort']
+    object_id: int = Field(gt=0)
+    text: str = Field(min_length=1)
+
+
+TOOL_LABELS = {
+    'search_courses': '搜索课程', 'get_course': '读取课程详情',
+    'get_cohort': '查询班次', 'list_my_cohorts': '读取本人班次', 'get_progress': '查询学习进度',
+    'list_orders': '读取本人订单列表', 'get_order': '读取订单', 'search_knowledge': '检索知识库',
+}
+
+
+class AgentProgress(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    conversation_id: str = Field(min_length=1, max_length=80)
+    turn_id: str = Field(min_length=1, max_length=80)
+    turn_attempt: int = Field(ge=1)
+    step: Literal['tool_start', 'tool_end', 'validating', 'rechecking']
+    tool: str | None = None
+
+    @model_validator(mode='after')
+    def check_step(self):
+        if self.step in ('tool_start', 'tool_end'):
+            if self.tool not in TOOL_LABELS:
+                raise ValueError('工具名无效')
+        elif self.tool is not None:
+            raise ValueError('校验状态不能携带工具名')
+        return self

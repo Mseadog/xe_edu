@@ -10,7 +10,7 @@ Windows项目沿用`xe`的`ai-service/`、`customer-service/`和`frontend/`三�
 | 教育身份与只读接口 | §3.1、§4.1–4.3。用服务端认证的学员身份查询课程、本人订单和学习进度，区分本人和他人记录。 | 已完成 |
 | 教育问答 | §3.1、§3.4、§5.1、§5.4。沿用原Harness实现课程、订单、进度、FAQ和政策工具。普通文本能回答、澄清并承接下文、拒答或转人工。 | 已实现，已用模拟模型验证链路 |
 | 多轮办理 | §3.2–3.3、§4.4–4.5、§5.3。保存已收集字段，支持插问、暂停、恢复、取消。确认后凭业务回执返回退款或工单编号。 | 已实现，已在虚拟机核对受理记录及同键重放 |
-| 页面与实时反馈 | §5.1–5.3、§6。支持班次和订单卡片，SSE只推真实工具和校验状态，正文通过校验并落库后整条展示。重连回放已有事件。 | 待开发 |
+| 页面与实时反馈 | §5.1–5.3、§6。支持班次和订单卡片，SSE只推真实工具和校验状态，正文通过校验并落库后整条展示。重连回放已有事件。 | 已实现，已验证HTTP事件帧与浏览器展示 |
 
 开发顺序与验收用例见[PLAN.md](PLAN.md)，各节点的代码变更与验证记录见[开发日志](DEVELOPMENT.md)。
 
@@ -67,4 +67,20 @@ uv run --frozen python -m src.main
 uv run --frozen python -m unittest discover -s tests -p "test_edu_conversation.py"
 # customer-service
 uv run --frozen python -m pytest -q src/test/test_education_operations.py src/test/test_task_transactions.py
+```
+
+## 试用阶段4
+
+按上文启动两个后端和前端。AI向`CUSTOMER_SERVICE_URL`回传工作状态，默认地址为`http://127.0.0.1:8100`。客服和AI使用原有内部令牌。虚拟机沿用现有Compose和数据库。
+
+1. 学员端选择`161`，进入「我的订单」，打开`ORD0000000657`，点击「咨询订单」。核对附上的订单卡，输入「这笔订单实付多少？」并发送。参考实付金额为3999元。「我的学习」中的班次737也有「咨询班次」入口，可以发送同类进度问题。
+2. 在浏览器开发者工具的Network中打开路径以`/events`结尾的请求，查看EventStream。一次订单查询可观察到`get_order`开始、结束和答复校验。`progress`帧仅含会话、轮次、步骤、可选工具名及中文标签。最终`message`帧含完整回复和消息ID，刷新后可在`/api/v1/chat/history`中核对相同ID和内容。
+3. 在查询期间把浏览器网络短暂设为Offline，再恢复Online。重连接口使用GET并携带`Last-Event-ID`，页面按消息ID合并结果。同一消息的发送POST应只有一次。切换到`162`后可查看新会话订阅，原订阅应关闭。
+4. 若要稳定复现重新校验和断线，分别运行下面两组定向检查。第一组使用模拟模型。第二组在本机启动临时HTTP端口，读取实际SSE帧，使用虚拟机PostgreSQL临时表和真实教育只读接口。
+
+```powershell
+# ai-service
+uv run --frozen python -m unittest discover -s tests -p "test_edu_conversation.py"
+# customer-service
+uv run --frozen python -m pytest -q src/test/test_chat_stream.py
 ```

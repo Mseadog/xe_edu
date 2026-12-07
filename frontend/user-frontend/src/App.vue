@@ -8,6 +8,7 @@ const paths = { catalog: '/series', learning: '/me/cohorts', orders: '/orders' }
 const users = ref([])
 const account = ref('')
 const token = ref('')
+const chatObject = ref(null)
 const tab = ref('catalog')
 const draft = ref('')
 const keyword = ref('')
@@ -59,6 +60,7 @@ async function authenticate() {
   const selected = account.value
   cancelRead()
   token.value = ''
+  chatObject.value = null
   page.value = detail.value = cohort.value = null
   draft.value = keyword.value = ''
   tab.value = 'catalog'
@@ -101,9 +103,16 @@ function changeTab(next) {
     cancelRead()
     detail.value = cohort.value = null
   }
+  if (next !== 'chat') chatObject.value = null
   tab.value = next
   page.value = null
   if (next !== 'chat') loadPage()
+}
+function askAbout(object_type, value, title) {
+  const object_id = Number(value)
+  if (!Number.isSafeInteger(object_id) || object_id <= 0) throw new Error('详情缺少有效的教育数据库ID')
+  chatObject.value = { object_type, object_id, title }
+  changeTab('chat')
 }
 function search() {
   keyword.value = draft.value.trim()
@@ -121,7 +130,7 @@ function openItem(item) {
   if (tab.value === 'learning') {
     return read(get => get(`/me/cohorts/${id(item.cohortId)}/progress`), progress => { detail.value = { item, progress } })
   }
-  return read(get => get(`/orders/${id(item.orderId)}`), order => { detail.value = { order } })
+  return read(get => get(`/orders/${id(item.orderId)}`), order => { detail.value = { order, orderId: item.orderId } })
 }
 function openCohort(item) {
   return read(get => get(`/cohorts/${id(item.cohortId)}`), data => { cohort.value = { ...item, ...data } })
@@ -150,9 +159,10 @@ onBeforeUnmount(() => { ++authVersion; cancelRead() })
       <p v-if="loading" role="status">正在读取…</p>
       <p v-if="error" class="error" role="alert">{{ error }} <button v-if="!page" @click="loadPage()">重试</button></p>
       <button v-if="detail" @click="back">{{ cohort ? '返回课程详情' : '返回列表' }}</button>
-      <ChatPanel v-if="tab === 'chat'" :key="account" :token="token" />
+      <ChatPanel v-if="tab === 'chat'" :key="account" :token="token" v-model:chat-object="chatObject" />
       <section v-else-if="cohort" class="panel">
         <h1>{{ cohort.cohortName }}</h1>
+        <button @click="askAbout('cohort', cohort.cohortId, cohort.cohortName)">咨询班次</button>
         <p>售价 {{ money(cohort.salePrice) }} · {{ cohort.startDate ?? '—' }} 至 {{ cohort.endDate ?? '—' }}</p>
         <p>班主任：{{ cohort.headTeacherName ?? '—' }} · 校区：{{ cohort.campusName ?? '—' }} · 班额：{{ cohort.currentStudentCount ?? '—' }}/{{ cohort.maxStudentCount ?? '—' }}</p>
         <h2>课程模块</h2><ul><li v-for="module in cohort.modules" :key="module.cohortCourseId">{{ module.moduleName }} · 第{{ module.stageNo }}阶段 · {{ module.lessonCount }}课时</li></ul>
@@ -170,12 +180,14 @@ onBeforeUnmount(() => { ++authVersion; cancelRead() })
       </section>
       <section v-else-if="detail?.progress" class="panel">
         <h1>{{ detail.item.cohortName }} · 学习进度</h1>
+        <button @click="askAbout('cohort', detail.item.cohortId, detail.item.cohortName)">咨询班次</button>
         <div class="grid"><article v-for="([title, fields], group) in progressFields" :key="group">
           <h2>{{ title }}</h2><dl><template v-for="(label, field) in fields" :key="field"><dt>{{ label }}</dt><dd>{{ detail.progress[group]?.[field] ?? '—' }}</dd></template></dl>
         </article></div>
       </section>
       <section v-else-if="detail?.order" class="panel">
-        <h1>订单 {{ detail.order.orderNo }}</h1><p>订单状态：{{ status(detail.order.orderStatusCode) }}</p>
+        <h1>订单 {{ detail.order.orderNo }}</h1>
+        <button @click="askAbout('order', detail.orderId, detail.order.orderNo)">咨询订单</button><p>订单状态：{{ status(detail.order.orderStatusCode) }}</p>
         <p>原价 {{ money(detail.order.totalAmount) }} · 优惠 {{ money(detail.order.discountAmount) }} · 应付 {{ money(detail.order.payableAmount) }} · 实付 {{ money(detail.order.paidAmount) }}</p>
         <h2>订单明细</h2><ul><li v-for="(item, index) in detail.order.items" :key="item.orderItemId ?? index">
           {{ [item.seriesName, item.cohortName].filter(Boolean).join(' · ') || item.itemName || `明细 #${item.orderItemId ?? index + 1}` }}

@@ -7,11 +7,13 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
 from fastapi import HTTPException
+from pydantic import ValidationError
+from src.app.services.education import EducationService
 from src.app.services.tasks import TaskService
 
 from src.app.models.enums import MessageRole, ConversationMode, TurnStatus
 from src.app.models.models import Message, Conversation, ConversationTurn
-from src.app.schemas import ChatMessageRequest
+from src.app.schemas import ChatMessageRequest, EducationCard
 from src.app.services.admin import AdminService
 from src.app.services.realtime import RealTimeService
 from src.common.utils import get_utcnow, get_uid
@@ -53,6 +55,8 @@ class ChatService:
         messages = [
             {
                 "conversation_id": record.conversation_id,  # 每一条消息对应的会话ID(即有活跃的会话ID 也会有已经关闭的会话ID)
+                "message_id": record.message_id,
+                "type": record.message_type,
                 "role": record.role,  # 每一条消息的角色(USER/AI/HUMAN)
                 "content": record.content  # 每一天消息的内容(用户发送的内容、AI的回复、人工客服的回复)
             }
@@ -61,17 +65,20 @@ class ChatService:
 
 
 
+        cursor, progress = await self._realtime_service.snapshot(user_id, active_conversation.id)
         task_state = await self.tasks.state(active_conversation.id)
         await self._session.commit()
         # 4. 返回接口需要的数据结构
         return {
             "conversation_id": active_conversation.id,
             "conversation_mode": active_conversation.mode,  # 保证用户端右上角的徽章模式初始的时候状态更新
+            "event_cursor": cursor,
+            "progress": progress,
             "task_state": task_state,
             "messages": messages
         }
 
-    async def process_chat_message(self, payload: ChatMessageRequest, user_id: str):
+    async def process_chat_message(self, payload: ChatMessageRequest, user_id: str, education: EducationService | None = None):
         """
         职责：真正处理对话。对数据库做[写]。 三张表的初始化
         :param payload:
@@ -88,6 +95,18 @@ class ChatService:
         if message:
             return
 
+        if payload.type == 'object':
+            try:
+                reference = EducationCard.model_validate(payload.content)
+            except ValidationError as exc:
+                raise HTTPException(422, '请提供班次或订单、有效编号和咨询问题') from exc
+            content = await education.resolve_card(user_id, reference)
+        else:
+            text = payload.content.get('text')
+            if not isinstance(text, str) or not text.strip():
+                raise HTTPException(422, '请输入咨询问题')
+            content = {'text': text}
+
         # 2. 确保存在活跃会话
         conversation = await self._get_or_create_conversation(user_id)
 
@@ -97,7 +116,7 @@ class ChatService:
             conversation_id=conversation.id,
             role=MessageRole.USER,
             message_type=payload.type,
-            content=payload.content
+            content=content
         )
         self._session.add(message)  # 没刷盘
         conversation.last_active_at = get_utcnow()  # 更新当前会话的最后一次激活时间
@@ -106,14 +125,8 @@ class ChatService:
         if conversation.mode == ConversationMode.AI:
             # AI_Worker处理的：交给AI 智能体处理（调用AI-Service接口，结果在获取到，判断是否插话，如果插话，修改轮次状态。如果没插话，存储结果）
             await self._create_turn(conversation.id)
-        else:
-            # 会话模式要不是QUEUED[等待人工客服]/HUMAN【人工客服服务中】
-            # 交给人工客服处理---链路很长(点击看工单、接入工单、回复工单、结束工单)
-            # 发送一个能够让前端调用查询工单对应会话下消息列表。
-            # QUEUED模式下，客服端判断客服是否点击了工单，如果客服没有点击工单，客服端相当于收到事件通知什么都没有做。
-            # QUEUED模式下，客服端判断客服是否点击了工单，如果客服点击工单， 客服端收到事件通知,主动调用获取该点击工单对应的会话下消息列表查询接口。
-            # HUMAN模式下， 客服端收到事件通知,主动调用获取该点击工单对应的会话下消息列表查询接口。
-            self._realtime_service.add_events(message, conversation, notify_staff=True)
+        self._realtime_service.add_events(message, conversation, notify_user=True,
+                                          notify_staff=conversation.mode != ConversationMode.AI)
 
         # 5. 统一提交
         await self._session.commit()
@@ -141,6 +154,7 @@ class ChatService:
             timeout = timedelta(minutes=self._settings.conversation_idle_timeout_minutes)
             if (conversation.mode == ConversationMode.AI and get_utcnow() - conversation.last_active_at >= timeout
                     and not await self.tasks.has_unfinished_work(conversation.id)):
+                self._realtime_service.conversation_closed(conversation)
                 conversation.mode = ConversationMode.CLOSED  # 当前的会话模式修改为非活跃状态
                 await self._session.flush()
             # b.   当前会话是有效的，直接返回
@@ -161,6 +175,7 @@ class ChatService:
         if conversation is not None:
             if conversation.mode != ConversationMode.AI or await self.tasks.has_unfinished_work(conversation.id):
                 raise HTTPException(409, '请先完成或取消待办任务，并等待当前回复或人工服务结束')
+            self._realtime_service.conversation_closed(conversation)
             conversation.mode = ConversationMode.CLOSED
             await self._session.flush()
         new = Conversation(id=get_uid('con'), user_id=user_id, mode=ConversationMode.AI)
@@ -227,6 +242,8 @@ class ChatService:
 
         # 4. 构建AI Service请求的载荷数据
         payload: dict[str, Any] = await self.build_request_payload(claimed_turn)
+        payload['turn_id'] = claimed_turn.id
+        payload['turn_attempt'] = claimed_turn.attempts
         payload['task_state'] = await self.tasks.state(conversation.id, for_agent=True)
 
         # 5. 内部单独提交(TODO)  # 结论：释放锁
@@ -332,6 +349,7 @@ class ChatService:
         if claimed_turn.snapshot_message_id != await self._get_latest_user_message_id(str(conversation.id)):
             # a) 修改当前轮次的状态为终态SUPERSEDED(修改轮次状态为过期，改轮次对应的消息，后续依然能够被新轮次拿走，之前任务没有丢)
             claimed_turn.status = TurnStatus.SUPERSEDED
+            self._realtime_service.clear_status(conversation, claimed_turn.id)
             # b) 提交
             await  self._session.commit()
             # c) 结束
@@ -349,11 +367,12 @@ class ChatService:
                                                     summary="AI 服务多次调用异常，系统自动降级转接人工客服")
                 # a.3) 修改当前会话模式(会话没有变)
                 conversation.mode = ConversationMode.QUEUED
-                self.save_ai_reply(conversation, {"text": "当前智能助手正忙，已自动为您转接人工客服处理，请稍候。"})
+                self.save_ai_reply(conversation, {"text": "当前智能助手正忙，已自动为您转接人工客服处理，请稍候。"}, claimed_turn.id)
 
             # b) 重试未耗尽，继续重试
             else:
                 claimed_turn.status = TurnStatus.COLLECTING
+                self._realtime_service.clear_status(conversation, claimed_turn.id)
                 claimed_turn.collect_until = get_utcnow() + timedelta(
                     seconds=self._settings.ai_worker_retry_delay_seconds)  # 减少无用的AI Service调用。
 
@@ -375,20 +394,20 @@ class ChatService:
         # 4.2 业务回复
         # a) AI 回复存储到messages表（对内事实依据---单独刷新出来）
         # b) AI 回复存储到realtime_events表（对外事实推送给前端）
-        reply = dict(ai_result)
-        proposal = reply.pop('task', None)
+        reply = {k: ai_result[k] for k in ('reply_type', 'text', 'choices') if k in ai_result}
+        proposal = ai_result.get('task')
         if conversation.mode == ConversationMode.AI and proposal:
             prompt = await self.tasks.apply_proposal(conversation, proposal)
             if prompt:
                 reply['text'] = f"{reply['text']}\n{prompt}"
-        self.save_ai_reply(conversation, reply)
+        self.save_ai_reply(conversation, reply, claimed_turn.id)
 
         # 统一提交
         await self._session.commit()
 
     def save_ai_reply(self,
                       conversation: Conversation,
-                      ai_result: dict[str, Any]):
+                      ai_result: dict[str, Any], turn_id: str | None = None):
         """
         职责：保存AI 回复，推送AI 回复
         如果是业务回答内容，推送给用户端即可，目的为了让用户看到业务结果。右上角徽章不用变
@@ -412,4 +431,4 @@ class ChatService:
 
         # 3. 保存ai回复到realtime_events表
         self._realtime_service.add_events(message, conversation, notify_user=True,
-                                          notify_staff=conversation.mode == ConversationMode.QUEUED)
+                                          notify_staff=conversation.mode == ConversationMode.QUEUED, turn_id=turn_id)

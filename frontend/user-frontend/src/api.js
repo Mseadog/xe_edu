@@ -22,11 +22,12 @@ export const chatHistory = (token, signal) => request('/chat/history', {
   signal, headers: { Authorization: `Bearer ${token}` },
 })
 
-export const sendChatText = (token, text, signal) => request('/chat/messages', {
+export const sendChatMessage = (token, text, object, signal) => request('/chat/messages', {
   method: 'POST',
   signal,
   headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-  body: JSON.stringify({ message_id: crypto.randomUUID(), type: 'text', content: { text } }),
+  body: JSON.stringify({ message_id: crypto.randomUUID(), type: object ? 'object' : 'text', content: object
+    ? { object_type: object.object_type, object_id: object.object_id, text } : { text } }),
 }, 204)
 
 function postChat(token, path, signal, payload, allowEmpty) {

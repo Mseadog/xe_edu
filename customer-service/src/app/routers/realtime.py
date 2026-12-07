@@ -1,7 +1,12 @@
 import asyncio
 from asyncio import FIRST_COMPLETED
 from time import time
-from typing import Any
+from typing import Any, Annotated
+from fastapi import Depends, Header
+from fastapi.responses import StreamingResponse
+from src.app.dependecies import EventSessionsDep, SessionDep, UserRoleDep, require_internal_service
+from src.app.schemas import AgentProgress
+from src.app.services.realtime import RealTimeService, conversation_stream
 
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, status
 from src.infrastructure.redis_client import redis_client
@@ -83,3 +88,20 @@ async def realtime(ws: WebSocket):
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@router.get('/chat/conversations/{conversation_id}/events')
+async def stream_conversation(conversation_id: str, user: UserRoleDep, sessions: EventSessionsDep,
+                              last_event_id: Annotated[int, Header(ge=0, le=2**63-1)] = 0):
+    async with sessions() as session:
+        await RealTimeService(session).require_owner(user.user_id, conversation_id)
+    return StreamingResponse(conversation_stream(sessions, user.user_id, conversation_id, last_event_id, user.exp),
+                             media_type='text/event-stream', headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
+
+
+internal = APIRouter(prefix='/internal/v1/chat', tags=['AI运行进度'])
+
+
+@internal.post('/progress', status_code=204, dependencies=[Depends(require_internal_service)])
+async def record_progress(payload: AgentProgress, user: UserRoleDep, session: SessionDep):
+    await RealTimeService(session).agent_progress(user.user_id, payload)

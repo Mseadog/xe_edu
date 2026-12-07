@@ -1,7 +1,7 @@
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from src.app.schemas import DemoRoster
+from src.app.schemas import DemoRoster, EducationCard
 from src.app.services.auth import encode_access_token
 from src.infrastructure.education import EducationClient
 
@@ -48,6 +48,21 @@ class EducationService:
 
     async def order(self, user_id: str, order_id: int):
         return await self._read(f"/orders/{order_id}", user_id=user_id)
+
+    async def resolve_card(self, user_id: str, card: EducationCard) -> dict:
+        # 卡片仅保存服务端核准的定位信息。金额和学习进度由Agent在本轮重新查询。
+        reference = card.model_dump()
+        if card.object_type == 'order':
+            detail = await self.order(user_id, card.object_id)
+            if detail.get('orderId') != card.object_id or not detail.get('orderNo'):
+                raise HTTPException(502, '教育服务返回的订单标识不匹配')
+            reference.update(order_no=detail['orderNo'], label=detail['orderNo'])
+        else:
+            detail = await self.cohort(card.object_id)
+            if detail.get('cohortId') != card.object_id or not detail.get('cohortName'):
+                raise HTTPException(502, '教育服务返回的班次标识不匹配')
+            reference['label'] = detail['cohortName']
+        return reference
 
     async def _read(self, path: str, *, user_id: str | None = None, **params):
         body = await self.client.get("/api/v1" + path, user_id=user_id,

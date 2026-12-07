@@ -6,7 +6,7 @@
 from typing import Any
 from fastapi import APIRouter, status
 
-from src.app.dependecies import ChatServiceDep, UserRoleDep
+from src.app.dependecies import ChatServiceDep, UserRoleDep, EducationServiceDep
 from src.app.schemas import ChatMessageRequest, TaskConfirmation, TaskSelection
 
 router = APIRouter(prefix='/api/v1/chat', tags=["处理对话、加载历史对话的聊天路由"])
@@ -15,9 +15,10 @@ router = APIRouter(prefix='/api/v1/chat', tags=["处理对话、加载历史对�
 @router.post("/messages", description="处理对话", status_code=status.HTTP_204_NO_CONTENT)
 async def process_chat_endpoint(payload: ChatMessageRequest,
                                 service: ChatServiceDep,
+                                education: EducationServiceDep,
                                 user_role: UserRoleDep
                                 ):
-    await service.process_chat_message(payload, user_role.user_id)
+    await service.process_chat_message(payload, user_role.user_id, education)
 
 
 @router.get("/history", description="获取当前用户的所有会话下的消息")

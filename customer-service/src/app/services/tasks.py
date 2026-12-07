@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.app.models.enums import ConversationMode, TurnStatus
 from src.app.models.models import Conversation, ConversationTurn, EducationTask
 from src.app.services.education_operations import EducationOperations
+from src.app.services.realtime import RealTimeService
 from src.common.utils import get_uid, get_utcnow
 from src.infrastructure.education import EducationClient
 
@@ -185,6 +186,8 @@ class TaskService:
         if task.status == 'ready' and not task.suspended:
             await self._allow_edit(conversation)
             task.status = 'submitting'
+            RealTimeService(self.session).add_status(conversation, task.id, 'submitting',
+                                                     f'正在提交{KINDS[task.kind]}')
             await self.session.commit()  # 写前持久化操作号。失败时不会调用教育服务。
             conversation, task = await self._owned_locked(user_id, task_id)
         if task.operation_id != operation_id:
@@ -206,7 +209,9 @@ class TaskService:
                 else:
                     task.prompt = str(exc.detail)
                 save_reply(conversation, {'text': task.prompt})
-                await self.session.commit()
+            else:
+                RealTimeService(self.session).clear_status(conversation, task.id)
+            await self.session.commit()
             raise
         task.receipt = receipt
         restored = self._finish(task, 'completed', await self._open(conversation.id))
