@@ -1,5 +1,5 @@
-export const CUSTOMER_SERVICE_URL = import.meta.env.VITE_CUSTOMER_SERVICE_URL || 'http://127.0.0.1:8000'
-export const ECOMMERCE_SERVICE_URL = import.meta.env.VITE_ECOMMERCE_SERVICE_URL || 'http://127.0.0.1:8001'
+export const CUSTOMER_SERVICE_URL = import.meta.env.VITE_CUSTOMER_SERVICE_URL || 'http://127.0.0.1:8100'
+export const ECOMMERCE_SERVICE_URL = import.meta.env.VITE_ECOMMERCE_SERVICE_URL?.trim()
 
 async function parseResponse(response) {
   const body = await response.json().catch(() => ({ detail: response.statusText }))
@@ -11,19 +11,20 @@ async function parseResponse(response) {
 }
 
 export async function login(userId) {
-  return parseResponse(await fetch(`${ECOMMERCE_SERVICE_URL}/api/v1/auth/demo-token`, {
+  return apiFetch(ECOMMERCE_SERVICE_URL, '/api/v1/auth/demo-token', null, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ user_id: userId, role: 'user' }),
-  }))
+  })
 }
 
 export async function listDemoUsers() {
-  return parseResponse(await fetch(`${ECOMMERCE_SERVICE_URL}/api/v1/demo/users`))
+  return apiFetch(ECOMMERCE_SERVICE_URL, '/api/v1/demo/users')
 }
 
 export async function apiFetch(baseUrl, path, token, options = {}) {
-  const headers = { Authorization: `Bearer ${token}`, ...(options.headers || {}) }
+  if (!baseUrl) throw new Error('VITE_ECOMMERCE_SERVICE_URL is not configured')
+  const headers = { ...(token == null ? {} : { Authorization: `Bearer ${token}` }), ...(options.headers || {}) }
   return parseResponse(await fetch(`${baseUrl}${path}`, { ...options, headers }))
 }
 
