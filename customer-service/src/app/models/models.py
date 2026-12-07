@@ -91,3 +91,20 @@ class Handoff(Base):
     staff_id: Mapped[str | None] = mapped_column(String(40), index=True) # 客服ID 领走【接单】之后才会更新
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=get_utcnow)
 
+
+class EducationTask(Base):
+    """一项办理从收集字段到取得教育回执的持久记录。"""
+
+    __tablename__ = 'education_tasks'
+    id: Mapped[str] = mapped_column(String(80), primary_key=True, default=lambda: get_uid('task'))
+    conversation_id: Mapped[str] = mapped_column(ForeignKey('conversations.id'), index=True)
+    kind: Mapped[str] = mapped_column(String(12))
+    status: Mapped[str] = mapped_column(String(16), default='collecting')
+    suspended: Mapped[bool] = mapped_column(default=False)
+    slots: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    candidates: Mapped[list] = mapped_column(JSONB, default=list)
+    prompt: Mapped[str] = mapped_column(Text, default='')
+    card: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    operation_id: Mapped[str | None] = mapped_column(String(80), unique=True)
+    receipt: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=get_utcnow, onupdate=get_utcnow)

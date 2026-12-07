@@ -6,6 +6,8 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func
+from fastapi import HTTPException
+from src.app.services.tasks import TaskService
 
 from src.app.models.enums import MessageRole, ConversationMode, TurnStatus
 from src.app.models.models import Message, Conversation, ConversationTurn
@@ -20,6 +22,7 @@ class ChatService:
 
     def __init__(self, session: AsyncSession):
         self._session = session
+        self.tasks = TaskService(session)
         self._settings = get_settings()
         self._realtime_service = RealTimeService(session)
         self._admin_service = AdminService(session)
@@ -34,6 +37,7 @@ class ChatService:
         "conversation_id": 当前用户活跃会话的ID
         "conversation_mode":当前用户活跃会话的模式
         """
+        active_conversation = await self._get_or_create_conversation(user_id)
         # 1. 查询当前用户所有会话下的[消息]
         # 1.1 构建SQL语句
         stmt = (select(Message)
@@ -55,14 +59,15 @@ class ChatService:
             for record in records
         ]
 
-        # 3. 获取当前用户活跃会话的ID和模式
-        active_conversation = await self._get_or_create_conversation(user_id)
 
-        await  self._session.commit()  # fix 提交
+
+        task_state = await self.tasks.state(active_conversation.id)
+        await self._session.commit()
         # 4. 返回接口需要的数据结构
         return {
             "conversation_id": active_conversation.id,
             "conversation_mode": active_conversation.mode,  # 保证用户端右上角的徽章模式初始的时候状态更新
+            "task_state": task_state,
             "messages": messages
         }
 
@@ -134,7 +139,8 @@ class ChatService:
         if conversation:
             # a. 判断当前会话是否依然有效(AI模式&&比较时间)
             timeout = timedelta(minutes=self._settings.conversation_idle_timeout_minutes)
-            if conversation.mode == ConversationMode.AI and get_utcnow() - conversation.last_active_at >= timeout:
+            if (conversation.mode == ConversationMode.AI and get_utcnow() - conversation.last_active_at >= timeout
+                    and not await self.tasks.has_unfinished_work(conversation.id)):
                 conversation.mode = ConversationMode.CLOSED  # 当前的会话模式修改为非活跃状态
                 await self._session.flush()
             # b.   当前会话是有效的，直接返回
@@ -148,6 +154,19 @@ class ChatService:
 
         # 4. 返回活跃的会话
         return conversation
+
+    async def new_conversation(self, user_id: str) -> dict:
+        conversation = await self._session.scalar(select(Conversation).where(
+            Conversation.user_id == user_id, Conversation.mode != ConversationMode.CLOSED).with_for_update())
+        if conversation is not None:
+            if conversation.mode != ConversationMode.AI or await self.tasks.has_unfinished_work(conversation.id):
+                raise HTTPException(409, '请先完成或取消待办任务，并等待当前回复或人工服务结束')
+            conversation.mode = ConversationMode.CLOSED
+            await self._session.flush()
+        new = Conversation(id=get_uid('con'), user_id=user_id, mode=ConversationMode.AI)
+        self._session.add(new)
+        await self._session.commit()
+        return {'conversation_id': new.id}
 
     async def _create_turn(self, conversation_id: str) -> ConversationTurn:
         """
@@ -208,6 +227,7 @@ class ChatService:
 
         # 4. 构建AI Service请求的载荷数据
         payload: dict[str, Any] = await self.build_request_payload(claimed_turn)
+        payload['task_state'] = await self.tasks.state(conversation.id, for_agent=True)
 
         # 5. 内部单独提交(TODO)  # 结论：释放锁
         await self._session.commit()
@@ -244,6 +264,7 @@ class ChatService:
         # a) 构建SQL语句
         stmt = select(func.max(Message.id)).where(
             Message.conversation_id == claimed_turn.conversation_id,
+            Message.id < claimed_turn.snapshot_message_id,
             Message.role != MessageRole.USER
         )
         latest_no_user_message_id = await self._session.scalar(stmt) or 0  # 第一轮来的时候
@@ -354,7 +375,13 @@ class ChatService:
         # 4.2 业务回复
         # a) AI 回复存储到messages表（对内事实依据---单独刷新出来）
         # b) AI 回复存储到realtime_events表（对外事实推送给前端）
-        self.save_ai_reply(conversation, ai_result)
+        reply = dict(ai_result)
+        proposal = reply.pop('task', None)
+        if conversation.mode == ConversationMode.AI and proposal:
+            prompt = await self.tasks.apply_proposal(conversation, proposal)
+            if prompt:
+                reply['text'] = f"{reply['text']}\n{prompt}"
+        self.save_ai_reply(conversation, reply)
 
         # 统一提交
         await self._session.commit()

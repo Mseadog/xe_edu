@@ -37,3 +37,13 @@ class CurrentUser(BaseModel):
 
 class ReplyRequest(BaseModel):
     text: str
+
+
+class TaskSelection(BaseModel):
+    field: str
+    value: str | int
+
+
+class TaskConfirmation(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    operation_id: str = Field(min_length=1, max_length=80)

@@ -5,6 +5,9 @@ import asyncio
 import logging
 import httpx
 from typing import Any
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from src.app.models.enums import TurnStatus
 
 from src.app.models.models import ConversationTurn
 from src.app.services.auth import encode_access_token
@@ -31,11 +34,30 @@ class AIWorker:
         """
         logger.info("AI Worker已启动")
 
+        recover = True
         while True:
-            claimed_turn = await self._claim_process_turn()
-            # 没有领取到，休眠一会，为了防止cpu空转
-            if not claimed_turn:
-                await asyncio.sleep(self._settings.ai_worker_poll_interval_ms / 1000)  # 100ms
+            try:
+                if recover:
+                    await self.recover_running_turns()
+                    recover = False
+                if not await self._claim_process_turn():
+                    await asyncio.sleep(self._settings.ai_worker_poll_interval_ms / 1000)
+            except SQLAlchemyError:
+                logger.exception('客服数据库操作失败，恢复连接后继续处理已持久化的轮次')
+                recover = True
+                await asyncio.sleep(self._settings.ai_worker_retry_delay_seconds)
+
+    async def recover_running_turns(self):
+        # 本地单worker进程重启后，旧RUNNING已无执行者。若已有后续轮次，由它合并处理消息。
+        async with self._session_factory() as session:
+            running = (await session.scalars(select(ConversationTurn).where(
+                ConversationTurn.status == TurnStatus.RUNNING).with_for_update())).all()
+            for turn in running:
+                collecting = await session.scalar(select(ConversationTurn.id).where(
+                    ConversationTurn.conversation_id == turn.conversation_id,
+                    ConversationTurn.status == TurnStatus.COLLECTING))
+                turn.status = TurnStatus.SUPERSEDED if collecting else TurnStatus.COLLECTING
+            await session.commit()
 
     async def _claim_process_turn(self) -> bool:
         """

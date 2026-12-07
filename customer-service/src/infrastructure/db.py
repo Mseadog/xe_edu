@@ -9,7 +9,7 @@ from typing import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 
-from src.app.models.models import Base
+from src.app.models.models import Base, EducationTask
 from src.common.event_loop import run_async
 from src.common.settings import get_settings
 
@@ -34,6 +34,12 @@ async def get_async_session() -> AsyncGenerator[AsyncSession, None]:
         # 2. 怎么才能回来----FASTAPI(接口准备返回前)在回来
 
         yield session  # yield出去，session工厂的资源释放动作(关闭session无法做)
+
+
+async def ensure_task_schema():
+    """阶段3增量迁移，只创建任务表及其索引。"""
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda sync: EducationTask.__table__.create(sync, checkfirst=True))
 
 
 async def init_db():

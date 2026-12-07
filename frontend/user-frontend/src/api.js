@@ -1,12 +1,12 @@
 export const CUSTOMER_SERVICE_URL = import.meta.env.VITE_CUSTOMER_SERVICE_URL || 'http://127.0.0.1:8100'
 
-async function request(path, options, expectedStatus) {
+async function request(path, options, expectedStatus, allowEmpty = false) {
   const response = await fetch(`${CUSTOMER_SERVICE_URL}/api/v1${path}`, options)
   if (response.status === expectedStatus) return
   const body = await response.json().catch(() => null)
   if (!response.ok) throw new Error((typeof body?.detail === 'string' ? body.detail : body?.detail?.message) || body?.message || `请求失败（${response.status}）`)
   if (expectedStatus) throw new Error(`服务返回非预期状态（${response.status}）`)
-  if (body === null) throw new Error('服务未返回有效数据')
+  if (body === null && !allowEmpty) throw new Error('服务未返回有效数据')
   return body
 }
 
@@ -28,3 +28,13 @@ export const sendChatText = (token, text, signal) => request('/chat/messages', {
   headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
   body: JSON.stringify({ message_id: crypto.randomUUID(), type: 'text', content: { text } }),
 }, 204)
+
+function postChat(token, path, signal, payload, allowEmpty) {
+  const headers = { Authorization: `Bearer ${token}` }
+  if (payload !== undefined) headers['Content-Type'] = 'application/json'
+  return request(path, { method: 'POST', signal, headers, body: JSON.stringify(payload) }, undefined, allowEmpty)
+}
+
+export const createChatConversation = (token, signal) => postChat(token, '/chat/conversations', signal, undefined, true)
+export const chatTaskAction = (token, id, action, signal, payload) =>
+  postChat(token, `/chat/tasks/${encodeURIComponent(id)}/${action}`, signal, payload, action !== 'confirm')

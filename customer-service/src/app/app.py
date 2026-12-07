@@ -7,14 +7,21 @@ from src.app.routers import chat, admin, realtime, education
 from src.app.worker.ai import AIWorker
 from src.app.worker.realtime import RealtimeWorker
 from src.common.settings import get_settings
+from src.infrastructure.db import ensure_task_schema
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 应用启动之前，先启动两个worker工作(AIWorker---轮询扫描turns表：请求AI Service；RealtimeWorker---扫描realtime_events表---事实推送数据)
-    asyncio.create_task(AIWorker().start())
-    asyncio.create_task(RealtimeWorker().start())
-    yield
+    await ensure_task_schema()
+    ai = asyncio.create_task(AIWorker().start())
+    realtime = asyncio.create_task(RealtimeWorker().start())
+    try:
+        yield
+    finally:
+        for worker in (ai, realtime):
+            worker.cancel()
+        await asyncio.gather(ai, realtime, return_exceptions=True)
 
 
 app = FastAPI(description="应用的FastAPI实例对象", lifespan=lifespan)
