@@ -1,6 +1,6 @@
 from typing import Literal, Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ChatMessageRequest(BaseModel):
@@ -11,9 +11,28 @@ class ChatMessageRequest(BaseModel):
     content: dict[str, Any]  # 消息的内容(文本 or 对象 消息内容都用dict接收)
 
 
+Role = Literal["user", "staff", "admin"]
+
+
+class DemoAccount(BaseModel):
+    id: str
+    name: str
+    role: Role
+
+
+class DemoRoster(BaseModel):
+    users: list[DemoAccount]
+
+
+class DemoLogin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    user_id: str = Field(min_length=1, max_length=80)
+
+
 class CurrentUser(BaseModel):
     user_id: str
-    role: Literal["user", "staff", "admin"] = "user"
+    role: Role
+    exp: int
 
 
 class ReplyRequest(BaseModel):

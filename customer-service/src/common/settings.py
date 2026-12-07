@@ -26,6 +26,10 @@ class Settings(BaseSettings):
          "http://localhost:5184",
          "http://127.0.0.1:5184"], description="跨域允许的源")
 
+    edu_base_url: str = "http://192.168.88.88:8101"
+    edu_service_token: str = Field(min_length=1, description="虚拟机教育API的内部令牌")
+    demo_login_enabled: bool = False
+
     conversation_idle_timeout_minutes: int = Field(30, description="AI模式下会话的有效时间")
     message_merge_delay_ms: int = Field(30, description="AI模式下消息的防抖时间窗口阈值")
 

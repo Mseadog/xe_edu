@@ -1,5 +1,4 @@
 export const CUSTOMER_SERVICE_URL = import.meta.env.VITE_CUSTOMER_SERVICE_URL || 'http://127.0.0.1:8100'
-export const ECOMMERCE_SERVICE_URL = import.meta.env.VITE_ECOMMERCE_SERVICE_URL?.trim()
 export const AI_SERVICE_URL = import.meta.env.VITE_AI_SERVICE_URL || 'http://127.0.0.1:8102'
 
 async function parseResponse(response) {
@@ -13,17 +12,18 @@ async function parseResponse(response) {
   return body
 }
 
+export const listDemoUsers = () => apiFetch(CUSTOMER_SERVICE_URL, '/api/v1/demo/users')
+
 export async function login(userId) {
-  const role = userId.startsWith('admin_') ? 'admin' : 'staff'
-  return apiFetch(ECOMMERCE_SERVICE_URL, '/api/v1/auth/demo-token', null, {
+  return apiFetch(CUSTOMER_SERVICE_URL, '/api/v1/auth/demo-token', null, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ user_id: userId, role }),
+    body: JSON.stringify({ user_id: userId }),
   })
 }
 
 export async function apiFetch(baseUrl, path, token, options = {}) {
-  if (!baseUrl) throw new Error('VITE_ECOMMERCE_SERVICE_URL is not configured')
+  if (!baseUrl) throw new Error('Service URL is not configured')
   return parseResponse(await fetch(`${baseUrl}${path}`, {
     ...options,
     headers: { ...(token == null ? {} : { Authorization: `Bearer ${token}` }), ...(options.headers || {}) },
@@ -39,7 +39,6 @@ export const adminApi = {
   }),
   resolve: (token, id) => apiFetch(CUSTOMER_SERVICE_URL, `/api/v1/handoffs/${id}/resolve`, token, { method: 'POST' }),
   serviceMetrics: (token) => apiFetch(CUSTOMER_SERVICE_URL, '/api/v1/admin/metrics', token),
-  commerceSummary: (token) => apiFetch(ECOMMERCE_SERVICE_URL, '/api/v1/admin/summary', token),
   aiMetrics: (token) => apiFetch(AI_SERVICE_URL, '/api/v1/admin/metrics', token),
   runs: (token) => apiFetch(AI_SERVICE_URL, '/api/v1/runs', token),
   run: (token, id) => apiFetch(AI_SERVICE_URL, `/api/v1/runs/${id}`, token),
@@ -75,9 +74,13 @@ export function createRealtimeConnection(token, callbacks = {}) {
         callbacks.onEvent?.(event)
       }
     })
-    socket.addEventListener('close', () => {
+    socket.addEventListener('close', (event) => {
       clearTimers()
       if (stopped) return callbacks.onState?.('closed')
+      if (event.code === 1008) {
+        stopped = true
+        return callbacks.onState?.('reauthRequired')
+      }
       callbacks.onState?.('reconnecting')
       retryTimer = window.setTimeout(connect, Math.min(1000 * (2 ** attempts++), 10000))
     })
