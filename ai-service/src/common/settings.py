@@ -12,12 +12,12 @@ class Settings(BaseSettings):
     """AI Service 运行配置"""
 
     database_url: str = Field(description="AI 服务 PostgreSQL 数据库连接地址")
-    api_host: str = Field("0.0.0.0", description="服务监听地址")
-    api_port: int = Field(8002, description="服务监听端口")
+    api_host: str = Field("127.0.0.1", description="服务监听地址")
+    api_port: int = Field(8102, description="服务监听端口")
     internal_service_token: str = Field(description="微服务内部调用共享令牌")
     jwt_secret: str = Field(description="JWT 签名密钥")
     jwt_algorithm: str = Field("HS256", description="JWT 签名算法")
-    ecommerce_base_url: str = Field("http://127.0.0.1:8001/api/v1", description="电商业务服务接口地址")
+    ecommerce_base_url: str | None = Field(None, description="电商业务服务接口地址")
     ecommerce_timeout_seconds: float = Field(8.0, description="调用电商业务服务的 HTTP 超时秒数")
 
     llm_provider: Literal["deepseek", "qwen"] = Field(

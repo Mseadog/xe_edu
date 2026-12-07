@@ -19,6 +19,8 @@ class EcommerceClient:
         """发送只读请求并返回 JSON 响应数据"""
 
         # 1. 构建请求接口地址
+        if not self.settings.ecommerce_base_url:
+            raise RuntimeError("当前项目未配置电商接口。")
         request_url = f"{self.settings.ecommerce_base_url}{resource_path}"
 
         # 2. 构建请求头
