@@ -1,11 +1,35 @@
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.app.models.enums import ReplyType
+
+
+class TaskSlots(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    order_no: str | None = None
+    order_item_id: str | int | None = None
+    refund_type: str | None = None
+    reason: str | None = None
+    amount: str | int | float | None = None
+    ticket_type: str | None = None
+    description: str | None = None
+    refund_request_id: str | int | None = None
+
+
+class TaskProposal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["update", "cancel", "resume", "interrupt"]
+    kind: Literal["refund", "ticket"] | None
+    slots: TaskSlots = Field(default_factory=TaskSlots)
 
 
 class AgentOutput(BaseModel):
     """原Agent交给校验器的结构化草稿。"""
 
+    task: TaskProposal | None = Field(default=None, description="只提出任务意图，不执行写入")
     reply_type: ReplyType
     text: str = Field(min_length=1, description="面向学员的完整回复")
     handoff_summary: str | None = Field(default=None, description="转人工时对学员诉求的摘要")

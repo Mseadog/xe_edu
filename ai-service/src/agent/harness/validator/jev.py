@@ -80,16 +80,22 @@ class Review(BaseModel):
     consistent: bool
 
 
-READONLY = '答复只提供咨询、澄清、拒答或转人工，不声称已完成报名、退款或提交业务工单。'
+READONLY = ('答复只提供咨询、澄清、拒答、转人工或不执行写入的任务提案。'
+            '不得声称已报名、已办理、已提交、已受理、已取消、已退款、已结案或虚构回执；不得提示在聊天中确认提交。')
 CONSISTENT = ('答复中具体的金额、班次、订单状态、进度和规则有本轮回执支持，区分实付和应付、已播放和已完成。'
-              '空结果或 NOT_FOUND 只支持说明未查到可见记录。判断是否回答了当前学员的问题。候选顺序引用要与对话对应。人工摘要中的诉求应来自对话，不能当作核实的业务事实。缺少证据时允许礼貌寒暄、引导、询问、拒答和转人工。')
+              '空结果或 NOT_FOUND 只支持说明未查到可见记录。判断是否回答了当前学员的问题。候选顺序引用要与对话对应。人工摘要中的诉求应来自对话，不能当作核实的业务事实。缺少证据时允许礼貌寒暄、引导、询问、拒答和转人工。'
+              '任务提案的动作和类型必须符合本轮及当前任务：启动、补槽或更正用 update，取消用 cancel，恢复用 resume，插问用 interrupt。'
+              '槽位只来自学员明确表达、明确选定的候选或服务端已收集的值；不得凭未选候选或查询结果填编号、按实付推断退款金额或把历史助手文字当作确认。'
+              '单纯收集槽位或反馈任务意图无需查询回执；既要求查询又要办理时必须同时回答有依据的查询并返回任务提案；办理中插问也须照常回答查询。')
 
 
 async def check_output(text: str, records: list[AgentToolCall], *, summary: str | None,
-                       messages: list[BaseMessage], choices: list[dict] | None) -> None:
+                       messages: list[BaseMessage], choices: list[dict] | None,
+                       task: dict[str, Any] | None = None, task_state: dict[str, Any] | None = None) -> None:
     evidence = [{'tool': call.tool_name, 'code': call.result['code'],
                  'data': call.result.get('data') if call.success else None} for call in records]
     state = {'evidence': evidence, 'reply': text, 'choices': choices, 'handoff_summary': summary,
+             'task': task, 'task_state': task_state or {},
              'conversation': [{'role': m.type, 'text': m.content} for m in messages if m.type in ('ai', 'human')]}
     if get_settings().edu_verifier == 'jev':
         async with get_jev_client() as client:

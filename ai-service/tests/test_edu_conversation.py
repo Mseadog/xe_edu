@@ -55,10 +55,10 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.records.append(AgentToolCall(trace_id=trace_id, tool_name=name, arguments=args,
                                           result=result.model_dump(), success=result.success))
 
-    async def turn(self, question, script, history=None):
+    async def turn(self, question, script, history=None, task_state=None):
         self.script = list(script)
         self.records.clear()
-        payload = AgentRunRequest(conversation_id='demo', history=history or [],
+        payload = AgentRunRequest(conversation_id='demo', history=history or [], task_state=task_state or {},
                                   message=[{'type': 'text', 'content': {'text': question}}])
         result = await self.agent._invoke_agent(payload, SimpleNamespace(id='trace'), self.token)
         self.assertFalse(self.script)
@@ -121,6 +121,75 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
             ('search_knowledge', {'query': '补考费用'}), ('AgentOutput', {'reply_type': 'ANSWERER', 'text': '可以免费补考'}),
             ('AgentOutput', {'reply_type': 'DECLINE', 'text': '现有资料未说明补考费用，可以联系人工核实。'}), approve()])
         self.assertEqual(reply['reply_type'], 'DECLINE')
+
+
+    async def test_task_state_and_lifecycle_without_query(self):
+        state = {'kind': 'refund', 'slots': {'order_no': 'ORD001'},
+                 'candidates': [{'order_item_id': 52}]}
+        cases = [('原因是时间冲突', 'update', {'reason': '时间冲突'}, '我了解退课原因了。'),
+                 ('先不退了', 'cancel', {}, '了解，你想停止办理。'),
+                 ('继续退课', 'resume', {}, '了解，你想继续办理。')]
+        for question, action, slots, text in cases:
+            with self.subTest(action=action):
+                start = len(self.requests)
+                task = {'action': action, 'kind': 'refund', 'slots': slots}
+                result = await self.turn(question, [('load_skill', {'skill_code': 'order_service'}),
+                    ('AgentOutput', {'reply_type': 'ANSWERER', 'text': text, 'task': task}), approve()],
+                    task_state=state)
+                self.assertEqual(result['task'], task)
+                self.assertFalse(self.records)
+                messages = self.requests[start]['messages']
+                task_messages = [(m['role'], m['content']) for m in messages if 'order_item_id' in m['content']]
+                self.assertEqual(task_messages, [('user', messages[-1]['content'])])
+                self.assertTrue(messages[-1]['content'].endswith(f'[/task_state]\n\n{question}'))
+                review = json.loads(self.requests[-1]['messages'][-1]['content'])
+                self.assertEqual((review['task'], review['task_state']), (task, state))
+
+    async def test_mixed_request_and_interrupt_preserve_progress_answer(self):
+        progress = self.enterContext(patch.object(EducationClient, 'get_progress', AsyncMock(return_value={
+            'cohortId': 52, 'video': {'completedVideos': 3, 'playedVideos': 5, 'totalVideos': 8}})))
+        for question, action, state in [('查52班进度，我还想退课', 'update', {}),
+                                        ('我想先查52班进度', 'interrupt', {'kind': 'refund'})]:
+            with self.subTest(action=action):
+                task = {'action': action, 'kind': 'refund'}
+                result = await self.turn(question, [('load_skill', {'skill_code': 'learning_service'}),
+                    ('get_progress', {'cohort_id': 52}),
+                    ('AgentOutput', {'reply_type': 'ANSWERER', 'text': '已完成3个，共8个视频。', 'task': task}),
+                    approve()], task_state=state)
+                self.assertEqual(result['reply_type'], 'ANSWERER')
+                self.assertEqual(result['task'], {**task, 'slots': {}})
+                self.assertEqual(result['text'], '已完成3个，共8个视频。')
+        self.assertEqual(progress.await_count, 2)
+
+    async def test_jev_handoff_hint_does_not_bypass_task_or_review(self):
+        self.enterContext(patch.object(get_settings(), 'edu_verifier', 'jev'))
+        self.enterContext(patch('src.agent.harness.run.execute.check_input',
+                                AsyncMock(return_value=(True, None, 0, 0))))
+        client = AsyncMock()
+        client.__aenter__.return_value = client
+        client.system_one.return_value = SimpleNamespace(nouls={
+            'readonly': SimpleNamespace(noul=1), 'consistent': SimpleNamespace(noul=1)})
+        self.enterContext(patch('src.agent.harness.validator.jev.get_jev_client', return_value=client))
+        result = await self.turn('我要提交投诉工单', [('AgentOutput', {
+            'reply_type': 'CLARIFY', 'text': '请描述你遇到的问题。',
+            'task': {'action': 'update', 'kind': 'ticket'},
+        })])
+        self.assertEqual(result['task']['kind'], 'ticket')
+        client.system_one.assert_awaited_once()
+        self.assertEqual(client.system_one.await_args.kwargs['state']['task'], result['task'])
+
+    async def test_unverified_task_draft_is_rewritten(self):
+        bad = {'action': 'update', 'kind': 'refund', 'slots': {'order_item_id': 52, 'amount': 100}}
+        good = {'action': 'update', 'kind': 'refund', 'slots': {}}
+        result = await self.turn('我想退课', [
+            ('AgentOutput', {'reply_type': 'CLARIFY', 'text': '已受理。', 'task': bad}),
+            ('Review', {'readonly': False, 'consistent': False}),
+            ('AgentOutput', {'reply_type': 'CLARIFY', 'text': '想退哪门课？', 'task': good}), approve()])
+        first_review = json.loads(self.requests[1]['messages'][-1]['content'])
+        self.assertEqual(first_review['task'], bad)
+        self.assertEqual(first_review['reply'], '已受理。')
+        self.assertEqual(result['task'], good)
+        self.assertEqual(result['text'], '想退哪门课？')
 
 
 def approve():

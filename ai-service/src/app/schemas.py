@@ -13,3 +13,4 @@ class AgentRunRequest(BaseModel):
     conversation_id: str
     message: list[dict[str, Any]]
     history: list[dict[str, Any]]
+    task_state: dict[str, Any] = Field(default_factory=dict)

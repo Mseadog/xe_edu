@@ -9,11 +9,11 @@ from langchain_core.messages import BaseMessage, SystemMessage
 from src.agent.harness.run.context import AgentRunContext, build_message_context
 from src.agent.harness.validator.errors import ValidatedAgentOutputError
 from src.agent.harness.validator.jev import check_input
-from src.app.models.enums import AgentTraceStatus, ReplyType
+from src.app.models.enums import AgentTraceStatus
 from src.app.schemas import AgentRunRequest
 from src.app.models.models import AgentTrace
 from src.common.settings import get_settings
-from src.agent.harness.validator.validator import Validator, build_result
+from src.agent.harness.validator.validator import Validator
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -87,13 +87,6 @@ class AgentExecute:
             need_handoff, skill_code = False, None
             if self.settings.edu_verifier == 'jev':
                 need_handoff, skill_code, _, _ = await check_input(payload.message)
-            if need_handoff:
-                return build_result(
-                    ReplyType.REQUEST_HANDOFF,
-                    text="已收到您的诉求，正在为您转接人工客服优先处理，请稍候。",
-                    handoff_summary="用户要求转接人工客服或情绪较为焦急，请人工客服优先介入处理。",
-                )
-
             # 1. 构建运行时上下文
             context = AgentRunContext(
                 access_token=access_token, trace_id=agent_traces.id
@@ -101,6 +94,8 @@ class AgentExecute:
             # 2. 构建消息上下文
             message_context: list[BaseMessage] = build_message_context(payload, skill_code)
 
+            if need_handoff:
+                message_context.insert(-1, SystemMessage(content="预检建议考虑人工介入；结合完整对话判断，不得遗漏查询和任务意图。"))
             student_context = message_context
             for attempt in range(self.settings.agent_max_attempts):
                 state_result: dict[str, Any] = await self._agent.ainvoke(
@@ -114,6 +109,7 @@ class AgentExecute:
                         trace_id=agent_traces.id,
                         messages=student_context,
                         skill_code=state_result.get("skill_code"),
+                        task_state=payload.task_state,
                     )
                 except ValidatedAgentOutputError as exc:
                     if attempt == self.settings.agent_max_attempts - 1:

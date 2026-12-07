@@ -18,22 +18,26 @@ class Validator:
         self._session = session
 
     async def validate_agent_output(self, agent_output: AgentOutput, trace_id: str,
-                                    messages: list[BaseMessage], skill_code: str | None = None) -> dict[str, Any]:
+                                    messages: list[BaseMessage], skill_code: str | None = None,
+                                    task_state: dict[str, Any] | None = None) -> dict[str, Any]:
         stmt = select(AgentToolCall).where(AgentToolCall.trace_id == trace_id).order_by(AgentToolCall.created_at)
         records = list((await self._session.scalars(stmt)).all())
         evidence = [call for call in records if call.success]
         kind, text = agent_output.reply_type, agent_output.text.strip()
         if not text:
             raise ValidatedAgentOutputError('请提供完整回复')
-        if kind == ReplyType.ANSWERER and skill_code:
+        proposal = agent_output.task
+        # 无回执的纯任务反馈仍交给语义校验，检查是否遗漏查询或捏造事实。
+        task_without_evidence = proposal is not None and proposal.action != 'interrupt' and not evidence
+        if kind == ReplyType.ANSWERER and skill_code and not task_without_evidence:
             tools = SKILL_CATALOG.get_skill_definition(skill_code).tools
             if not any(call.tool_name in tools for call in evidence):
                 raise ValidatedAgentOutputError('业务答复需要当前技能的成功查询。无法取得依据时澄清或说明无法核实。')
-        if kind == ReplyType.ANSWERER and skill_code == SkillCode.POLICY_SERVICE:
-            sources = {hit['source'] for call in evidence if call.tool_name == 'search_knowledge'
-                       for hit in call.result['data']}
-            if not any(source in text for source in sources):
-                raise ValidatedAgentOutputError('政策答复须引用命中资料的文件名。没有匹配依据时说明无法核实。')
+            if skill_code == SkillCode.POLICY_SERVICE:
+                sources = {hit['source'] for call in evidence if call.tool_name == 'search_knowledge'
+                           for hit in call.result['data']}
+                if not any(source in text for source in sources):
+                    raise ValidatedAgentOutputError('政策答复须引用命中资料的文件名。没有匹配依据时说明无法核实。')
         if kind == ReplyType.REQUEST_HANDOFF and not (agent_output.handoff_summary or '').strip():
             raise ValidatedAgentOutputError('转人工时需要提供学员诉求摘要')
         choices = None
@@ -43,9 +47,16 @@ class Validator:
             choices = _build_clarify_choices(agent_output.choice_ids, evidence)
         validate_answer(text, evidence)
         summary = agent_output.handoff_summary if kind == ReplyType.REQUEST_HANDOFF else None
-        await check_output(text, records, summary=summary, messages=messages, choices=choices)
-        return build_result(kind, text, handoff_summary=summary,
-                            choices=choices)
+        task = None if proposal is None else {
+            'action': proposal.action, 'kind': proposal.kind,
+            'slots': proposal.slots.model_dump(exclude_none=True),
+        }
+        await check_output(text, records, summary=summary, messages=messages, choices=choices,
+                           task=task, task_state=task_state)
+        result = build_result(kind, text, handoff_summary=summary, choices=choices)
+        if task is not None:
+            result['task'] = task
+        return result
 
 
 def _build_clarify_choices(ids: list[str], evidence: list[AgentToolCall]) -> list[dict]:
